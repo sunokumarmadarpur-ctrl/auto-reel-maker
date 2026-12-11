@@ -11,10 +11,10 @@ if not hasattr(Image, "ANTIALIAS"):
     Image.ANTIALIAS = Image.LANCZOS
 
 import edge_tts
-from moviepy.editor import VideoFileClip, AudioFileClip, ImageClip, CompositeVideoClip, CompositeAudioClip, concatenate_videoclips
+from moviepy.editor import VideoFileClip, AudioFileClip, ImageClip, CompositeVideoClip, CompositeAudioClip, concatenate_videoclips, concatenate_audioclips
 
 PIXABAY_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
-SCRIPT_TEXT = os.environ.get("REEL_SCRIPT", "जमीर सो रहा है तेरा किस गुमान में। जिंदगी फिसल रही है वक्त के निशान में।").strip()
+SCRIPT_TEXT = os.environ.get("REEL_SCRIPT", "खामोशी से अपनी पहचान बनाते रहो। वक्त खुद बताएगा कि तुम्हारा नाम क्या है।").strip()
 KEYWORD = os.environ.get("REEL_KEYWORD", "dark night motivation").strip()
 
 W, H = 1080, 1920
@@ -29,9 +29,8 @@ def get_font(text, size):
         return ImageFont.truetype("/tmp/fonts/NotoSansDevanagari-Bold.ttf", size)
     return ImageFont.load_default()
 
-async def generate_voice_with_timings(text, out_mp3):
-    # शायरी को गहरी और असरदार बनाने के लिए थोड़ी धीमी और भारी आवाज
-    communicate = edge_tts.Communicate(text, "hi-IN-MadhurNeural", rate="-4%", pitch="-3Hz")
+async def generate_single_line_voice(text, voice_name, rate, pitch, out_mp3):
+    communicate = edge_tts.Communicate(text, voice_name, rate=rate, pitch=pitch)
     word_timings = []
     with open(out_mp3, "wb") as f:
         async for chunk in communicate.stream():
@@ -46,6 +45,53 @@ async def generate_voice_with_timings(text, out_mp3):
                     "end": start_sec + max(dur_sec, 0.15)
                 })
     return word_timings
+
+async def generate_dual_voice_reel(full_text):
+    # पूर्णविराम (।) से शायरी की अलग-अलग लाइनें निकालना
+    raw_lines = [ln.strip() for ln in re.split(r"[।\.?!]+", full_text) if ln.strip()]
+    if not raw_lines:
+        raw_lines = [full_text]
+
+    audio_clips = []
+    all_timings = []
+    current_offset = 0.0
+
+    for idx, line in enumerate(raw_lines):
+        part_mp3 = f"line_{idx}.mp3"
+        # सम लाइन (0, 2) कोमल महिला आवाज बोलेगी, विषम पंचलाइन (1, 3) भारी पुरुष आवाज बोलेगी
+        if idx % 2 == 0 and len(raw_lines) > 1:
+            voice = "hi-IN-SwaraNeural"
+            rate = "-4%"
+            pitch = "-1Hz"
+        else:
+            voice = "hi-IN-MadhurNeural"
+            rate = "-5%"
+            pitch = "-3Hz"
+
+        line_timings = await generate_single_line_voice(line + "।", voice, rate, pitch, part_mp3)
+        clip = AudioFileClip(part_mp3)
+        audio_clips.append(clip)
+
+        if not line_timings:
+            words = line.split()
+            step = clip.duration / max(len(words), 1)
+            line_timings = [{"word": w, "start": i * step, "end": (i + 1) * step} for i, w in enumerate(words)]
+
+        for item in line_timings:
+            clean_w = re.sub(r"[।\.?!]", "", item["word"]).strip()
+            if clean_w:
+                all_timings.append({
+                    "word": clean_w,
+                    "start": current_offset + item["start"],
+                    "end": current_offset + item["end"],
+                    "line_idx": idx
+                })
+
+        current_offset += clip.duration
+
+    merged_voice = concatenate_audioclips(audio_clips)
+    merged_voice.write_audiofile("voice.mp3", fps=44100, logger=None)
+    return all_timings
 
 def fetch_pixabay_videos(keyword, count=3):
     urls = []
@@ -86,57 +132,44 @@ def fit_vertical(clip, target_duration):
         clip = clip.crop(x1=0, y1=y1, x2=w, y2=y1 + new_h)
     return clip.resize((W, H))
 
-def render_karaoke_frame(words_list, active_idx):
+def render_clean_glow_frame(words_list, active_idx):
+    # बिना किसी काले डिब्बे के साफ-सुथरे वायरल स्टाइल कैप्शन्स
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    space_w = 22
+    space_w = 24
     word_widths = []
     word_fonts = []
-    max_h = 0
-    for w in words_list:
-        fnt = get_font(w, 72)
+    for idx, w in enumerate(words_list):
+        sz = 82 if idx == active_idx else 74
+        fnt = get_font(w, sz)
         word_fonts.append(fnt)
         bbox = draw.textbbox((0, 0), w, font=fnt)
         word_widths.append(bbox[2] - bbox[0])
-        max_h = max(max_h, bbox[3] - bbox[1])
 
     total_w = sum(word_widths) + space_w * (len(words_list) - 1)
     start_x = (W - total_w) // 2
-    y = int(H * 0.53)
-
-    draw.rounded_rectangle(
-        [start_x - 32, y - 22, start_x + total_w + 32, y + max_h + 26],
-        radius=24,
-        fill=(0, 0, 0, 175)
-    )
+    y = int(H * 0.52)
 
     cur_x = start_x
     for idx, w in enumerate(words_list):
         ww = word_widths[idx]
         fnt = word_fonts[idx]
         if idx == active_idx:
-            draw.rounded_rectangle(
-                [cur_x - 12, y - 10, cur_x + ww + 12, y + max_h + 14],
-                radius=14,
-                fill=(255, 115, 0, 255)
-            )
-            draw.text((cur_x, y), w, font=fnt, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
+            # बोले जा रहे शब्द पर सुनहरा-नारंगी रंग और हल्की चमक (Glow)
+            draw.text((cur_x + 4, y + 4), w, font=fnt, fill=(255, 90, 0, 140))
+            draw.text((cur_x, y - 4), w, font=fnt, fill=(255, 195, 0, 255), stroke_width=4, stroke_fill=(0, 0, 0, 255))
         else:
-            draw.text((cur_x, y), w, font=fnt, fill=(245, 245, 245, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
+            # बाकी शब्द साफ सफेद रंग और गहरी काली आउटलाइन में
+            draw.text((cur_x, y), w, font=fnt, fill=(255, 255, 255, 255), stroke_width=4, stroke_fill=(0, 0, 0, 255))
         cur_x += ww + space_w
 
     return np.array(img)
 
 def build_video():
-    timings = asyncio.run(generate_voice_with_timings(SCRIPT_TEXT, "voice.mp3"))
+    timings = asyncio.run(generate_dual_voice_reel(SCRIPT_TEXT))
     voice_audio = AudioFileClip("voice.mp3")
-    total_dur = voice_audio.duration + 0.25
-
-    if not timings:
-        words = SCRIPT_TEXT.split()
-        step = voice_audio.duration / max(len(words), 1)
-        timings = [{"word": w, "start": i * step, "end": (i + 1) * step} for i, w in enumerate(words)]
+    total_dur = voice_audio.duration + 0.3
 
     video_urls = fetch_pixabay_videos(KEYWORD, count=3)
     if not video_urls:
@@ -153,24 +186,22 @@ def build_video():
     part_dur = total_dur / len(clip_files)
     processed_clips = [fit_vertical(VideoFileClip(fn).without_audio(), part_dur) for fn in clip_files]
     bg_video = concatenate_videoclips(processed_clips, method="compose")
-    dark_overlay = ImageClip(np.full((H, W, 4), (0, 0, 0, 80), dtype=np.uint8)).set_duration(total_dur)
+    dark_overlay = ImageClip(np.full((H, W, 4), (0, 0, 0, 95), dtype=np.uint8)).set_duration(total_dur)
 
-    # वाक्य/पंक्ति के हिसाब से स्मार्ट ग्रुपिंग (ताकि पिछली लाइन का शब्द अगली लाइन में न जाए)
+    # हर लाइन के भीतर 3-3 शब्दों के साफ ग्रुप बनाना (ताकि एक लाइन का शब्द दूसरी में न मिले)
     groups = []
     current_group = []
     for item in timings:
-        current_group.append(item)
-        # अगर शब्द के अंत में पूर्णविराम (।) हो या 3 शब्द पूरे हो जाएं, तो नया ग्रुप शुरू करें
-        if item["word"].endswith(("।", ".", "?", "!")) or len(current_group) >= 3:
+        if current_group and (current_group[-1]["line_idx"] != item["line_idx"] or len(current_group) >= 3):
             groups.append(current_group)
             current_group = []
+        current_group.append(item)
     if current_group:
         groups.append(current_group)
 
     caption_clips = []
     for g_idx, group in enumerate(groups):
-        words_list = [re.sub(r"[।\.?!]", "", item["word"]) for item in group]
-        words_list = [w if w else item["word"] for w, item in zip(words_list, group)]
+        words_list = [item["word"] for item in group]
         for idx_in_group, item in enumerate(group):
             t_start = item["start"]
             if idx_in_group + 1 < len(group):
@@ -180,10 +211,10 @@ def build_video():
             else:
                 t_end = total_dur
             dur = max(t_end - t_start, 0.08)
-            frame = render_karaoke_frame(words_list, idx_in_group)
+            frame = render_clean_glow_frame(words_list, idx_in_group)
             caption_clips.append(ImageClip(frame).set_start(t_start).set_duration(dur))
 
-    # हल्का डार्क मोटिवेशनल बैकग्राउंड म्यूजिक (12% वॉल्यूम)
+    # इमोशनल मोटिवेशनल बैकग्राउंड म्यूजिक (22% वॉल्यूम)
     final_audio = voice_audio
     try:
         bgm_url = "https://cdn.pixabay.com/download/audio/2022/05/27/audio_1808fbf07a.mp3"
@@ -191,7 +222,7 @@ def build_video():
         if bgm_res.status_code == 200 and len(bgm_res.content) > 10000:
             with open("bgm.mp3", "wb") as f:
                 f.write(bgm_res.content)
-            bgm_clip = AudioFileClip("bgm.mp3").subclip(0, total_dur).volumex(0.12)
+            bgm_clip = AudioFileClip("bgm.mp3").subclip(0, total_dur).volumex(0.22)
             final_audio = CompositeAudioClip([voice_audio, bgm_clip])
     except Exception as e:
         print("BGM skipped:", e)
