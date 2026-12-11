@@ -14,11 +14,16 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Install Hindi Fonts and Python Tools
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Download Hindi Font and Install Tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y fonts-noto-devanagari ffmpeg
-          pip install edge-tts moviepy==1.0.3 pillow requests numpy
+          mkdir -p /tmp/fonts
+          curl -L -o /tmp/fonts/NotoSansDevanagari-Bold.ttf "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSansDevanagari/NotoSansDevanagari-Bold.ttf"
+          pip install edge-tts moviepy==1.0.3 imageio-ffmpeg pillow requests numpy
 
       - name: Generate Reel Video
         env:
