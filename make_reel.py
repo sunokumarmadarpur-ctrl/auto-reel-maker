@@ -6,12 +6,11 @@ import requests
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-# MoviePy 1.0.3 और नए Pillow के क्रैश को रोकने के लिए फिक्स
 if not hasattr(Image, "ANTIALIAS"):
     Image.ANTIALIAS = Image.LANCZOS
 
 import edge_tts
-from moviepy.editor import VideoFileClip, AudioFileClip, ImageClip, CompositeVideoClip, concatenate_videoclips
+from moviepy.editor import VideoFileClip, AudioFileClip, ImageClip, CompositeVideoClip, CompositeAudioClip, concatenate_videoclips
 
 PIXABAY_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
 SCRIPT_TEXT = os.environ.get("REEL_SCRIPT", "अगर आज तुमने मेहनत नहीं की तो कल पछताना पड़ेगा। क्या तुम तैयार हो?").strip()
@@ -19,12 +18,15 @@ KEYWORD = os.environ.get("REEL_KEYWORD", "dark night motivation").strip()
 
 W, H = 1080, 1920
 
-def get_hindi_font(size):
+def get_font(text, size):
+    # अगर शब्द में अंग्रेजी अक्षर हैं तो सिस्टम का बोल्ड इंग्लिश फ़ॉन्ट लें, वरना देवनागरी
+    is_ascii = all(ord(c) < 128 for c in text)
+    if is_ascii:
+        for path in ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]:
+            if os.path.exists(path):
+                return ImageFont.truetype(path, size)
     if os.path.exists("/tmp/fonts/NotoSansDevanagari-Bold.ttf"):
         return ImageFont.truetype("/tmp/fonts/NotoSansDevanagari-Bold.ttf", size)
-    matches = glob.glob("/usr/share/fonts/**/*Devanagari*.ttf", recursive=True)
-    if matches:
-        return ImageFont.truetype(matches[0], size)
     return ImageFont.load_default()
 
 async def generate_voice_with_timings(text, out_mp3):
@@ -45,15 +47,12 @@ async def generate_voice_with_timings(text, out_mp3):
     return word_timings
 
 def fetch_pixabay_videos(keyword, count=3):
-    if not PIXABAY_KEY:
-        raise RuntimeError("PIXABAY_API_KEY खाली है! GitHub Settings -> Secrets में चेक करें।")
     urls = []
     for q in [keyword, "dark cinematic night", "abstract dark"]:
         api_url = f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={requests.utils.quote(q)}&per_page=15"
         try:
             res = requests.get(api_url, timeout=15)
             if res.status_code != 200:
-                print("Pixabay status:", res.status_code, res.text[:200])
                 continue
             hits = res.json().get("hits", [])
             random.shuffle(hits)
@@ -89,13 +88,15 @@ def fit_vertical(clip, target_duration):
 def render_karaoke_frame(words_list, active_idx):
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    font = get_hindi_font(74)
 
     space_w = 22
     word_widths = []
+    word_fonts = []
     max_h = 0
     for w in words_list:
-        bbox = draw.textbbox((0, 0), w, font=font)
+        fnt = get_font(w, 74)
+        word_fonts.append(fnt)
+        bbox = draw.textbbox((0, 0), w, font=fnt)
         word_widths.append(bbox[2] - bbox[0])
         max_h = max(max_h, bbox[3] - bbox[1])
 
@@ -103,7 +104,6 @@ def render_karaoke_frame(words_list, active_idx):
     start_x = (W - total_w) // 2
     y = int(H * 0.54)
 
-    # पीछे हल्का डार्क बॉक्स
     draw.rounded_rectangle(
         [start_x - 32, y - 22, start_x + total_w + 32, y + max_h + 26],
         radius=24,
@@ -113,33 +113,30 @@ def render_karaoke_frame(words_list, active_idx):
     cur_x = start_x
     for idx, w in enumerate(words_list):
         ww = word_widths[idx]
+        fnt = word_fonts[idx]
         if idx == active_idx:
-            # बोले जा रहे शब्द के पीछे चमकता नारंगी बॉक्स और सफेद अक्षर
             draw.rounded_rectangle(
                 [cur_x - 12, y - 10, cur_x + ww + 12, y + max_h + 14],
                 radius=14,
                 fill=(255, 115, 0, 255)
             )
-            draw.text((cur_x, y), w, font=font, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
+            draw.text((cur_x, y), w, font=fnt, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
         else:
-            # बाकी शब्द चमकते सफेद रंग में
-            draw.text((cur_x, y), w, font=font, fill=(245, 245, 245, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
+            draw.text((cur_x, y), w, font=fnt, fill=(245, 245, 245, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
         cur_x += ww + space_w
 
     return np.array(img)
 
 def build_video():
-    print("Step 1: Generating Hindi voice...")
     timings = asyncio.run(generate_voice_with_timings(SCRIPT_TEXT, "voice.mp3"))
-    audio = AudioFileClip("voice.mp3")
-    total_dur = audio.duration + 0.4
+    voice_audio = AudioFileClip("voice.mp3")
+    total_dur = voice_audio.duration + 0.4
 
     if not timings:
         words = SCRIPT_TEXT.split()
-        step = audio.duration / max(len(words), 1)
+        step = voice_audio.duration / max(len(words), 1)
         timings = [{"word": w, "start": i * step, "end": (i + 1) * step} for i, w in enumerate(words)]
 
-    print("Step 2: Fetching Pixabay videos...")
     video_urls = fetch_pixabay_videos(KEYWORD, count=3)
     if not video_urls:
         raise RuntimeError("Pixabay से कोई वीडियो नहीं मिला!")
@@ -152,7 +149,6 @@ def build_video():
             f.write(r.content)
         clip_files.append(fname)
 
-    print("Step 3: Merging clips and captions...")
     part_dur = total_dur / len(clip_files)
     processed_clips = [fit_vertical(VideoFileClip(fn).without_audio(), part_dur) for fn in clip_files]
     bg_video = concatenate_videoclips(processed_clips, method="compose")
@@ -172,9 +168,21 @@ def build_video():
             frame = render_karaoke_frame(words_list, idx_in_group)
             caption_clips.append(ImageClip(frame).set_start(t_start).set_duration(dur))
 
-    final = CompositeVideoClip([bg_video, dark_overlay] + caption_clips).set_audio(audio)
+    # बैकग्राउंड म्यूजिक जोड़ने का प्रयास (15% धीमी आवाज में)
+    final_audio = voice_audio
+    try:
+        bgm_url = "https://cdn.pixabay.com/download/audio/2022/05/27/audio_1808fbf07a.mp3"
+        bgm_res = requests.get(bgm_url, timeout=15)
+        if bgm_res.status_code == 200 and len(bgm_res.content) > 10000:
+            with open("bgm.mp3", "wb") as f:
+                f.write(bgm_res.content)
+            bgm_clip = AudioFileClip("bgm.mp3").subclip(0, total_dur).volumex(0.15)
+            final_audio = CompositeAudioClip([voice_audio, bgm_clip])
+    except Exception as e:
+        print("BGM skipped:", e)
+
+    final = CompositeVideoClip([bg_video, dark_overlay] + caption_clips).set_audio(final_audio)
     final.write_videofile("final_reel.mp4", fps=30, codec="libx264", audio_codec="aac", preset="fast", threads=4)
-    print("SUCCESS: final_reel.mp4 created!")
 
 if __name__ == "__main__":
     build_video()
