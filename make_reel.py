@@ -1,6 +1,8 @@
 import asyncio
 import os
 import sys
+import random
+import requests
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import edge_tts
@@ -14,40 +16,81 @@ from moviepy.editor import (
 )
 
 # ================= सेटिंग्स =================
-VOICE = "hi-IN-MadhurNeural"         # दमदार पुरुष आवाज़ (महिला आवाज़ के लिए: hi-IN-SwaraNeural)
+VOICE = "hi-IN-MadhurNeural"
 OUTRO_TEXT = "Jindagi Se Sikho!\n...Subscribe Now..."
 CHANNEL_HANDLE = "@satyamBaih"
-BG_VIDEO_PATH = "bg.mp4"             # रिपॉजिटरी का बैकग्राउंड वीडियो (यदि हो)
 OUTPUT_VIDEO_PATH = "final_reel.mp4"
-W, H = 1080, 1920                    # Full HD Shorts साइज़
+W, H = 1080, 1920
 # ==========================================
 
 
-def get_dynamic_shayari():
-    """Activepieces / GitHub Workflow से आई Gemini की शायरी पढ़ता है"""
-    # 1. Environment Variables से चेक करें (Activepieces workflow_dispatch inputs)
-    for env_key in ["SHAYARI_TEXT", "SHAYARI", "TEXT", "PROMPT_TEXT", "INPUT_TEXT", "CAPTION"]:
-        val = os.environ.get(env_key, "").strip()
-        if val:
-            return val
+def get_payload_data():
+    """Activepieces se aaye script aur keyword ko padhta hai"""
+    script_text = (
+        os.environ.get("SCRIPT")
+        or os.environ.get("SHAYARI_TEXT")
+        or os.environ.get("SHAYARI")
+        or os.environ.get("TEXT")
+        or ""
+    ).strip()
 
-    # 2. अगर Command Line Argument से भेजा गया हो
-    if len(sys.argv) > 1 and sys.argv[1].strip():
-        return " ".join(sys.argv[1:]).strip()
+    keyword = (
+        os.environ.get("KEYWORD")
+        or os.environ.get("SEARCH_KEYWORD")
+        or "dark night aesthetic motivation"
+    ).strip()
 
-    # 3. अगर रिपॉजिटरी में किसी टेक्स्ट फाइल में सेव किया गया हो
-    for txt_file in ["shayari.txt", "text.txt", "script.txt", "input.txt"]:
-        if os.path.exists(txt_file):
-            with open(txt_file, "r", encoding="utf-8") as f:
-                content = f.read().strip()
-                if content:
-                    return content
+    if not script_text and len(sys.argv) > 1:
+        script_text = sys.argv[1].strip()
+    if len(sys.argv) > 2 and sys.argv[2].strip():
+        keyword = sys.argv[2].strip()
 
-    raise ValueError("Activepieces se koi Shayari text nahi mila! Workflow inputs check karein.")
+    if not script_text:
+        script_text = "Mehnat Itni Khamoshi Se Karo, Ki Tumhari Kamyabi Shor Macha De!"
+
+    return script_text, keyword
+
+
+def download_pexels_bg(keyword, save_path="bg.mp4"):
+    """Pexels API se keyword ke hisab se 9:16 vertical background video download karta hai"""
+    pexels_key = os.environ.get("PEXELS_API_KEY", "").strip()
+    if not pexels_key:
+        print("PEXELS_API_KEY nahi mila, dark background use hoga.")
+        return False
+
+    headers = {"Authorization": pexels_key}
+    url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(keyword)}&orientation=portrait&per_page=10"
+    try:
+        res = requests.get(url, headers=headers, timeout=20)
+        data = res.json()
+        videos = data.get("videos", [])
+        if not videos:
+            res = requests.get(
+                "https://api.pexels.com/videos/search?query=dark+sky+night&orientation=portrait&per_page=5",
+                headers=headers,
+                timeout=20,
+            )
+            videos = res.json().get("videos", [])
+
+        if videos:
+            chosen = random.choice(videos)
+            video_files = chosen.get("video_files", [])
+            hd_files = [v for v in video_files if v.get("width", 0) >= 720]
+            target_file = hd_files[0] if hd_files else video_files[0]
+            vid_url = target_file["link"]
+
+            v_res = requests.get(vid_url, stream=True, timeout=40)
+            with open(save_path, "wb") as f:
+                for chunk in v_res.iter_content(chunk_size=8192):
+                    f.write(chunk)
+            print("Background video downloaded for keyword:", keyword)
+            return True
+    except Exception as e:
+        print("Pexels download error:", e)
+    return False
 
 
 def get_bold_font(size):
-    """GitHub Ubuntu पर उपलब्ध सबसे मोटा (Bold) फ़ॉन्ट चुनता है"""
     font_candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
@@ -60,7 +103,6 @@ def get_bold_font(size):
 
 
 async def generate_voice_and_timings(text, audio_path):
-    """Gemini की शायरी से आवाज़ (MP3) और हर शब्द की सटीक टाइमिंग निकालता है"""
     communicate = edge_tts.Communicate(text, VOICE, rate="-5%", pitch="-2Hz")
     word_timings = []
 
@@ -81,8 +123,7 @@ async def generate_voice_and_timings(text, audio_path):
     return word_timings
 
 
-def render_word_badge(word, color_hex, font_size=115):
-    """एक शब्द को मोटी काली आउटलाइन और शैडो के साथ पारदर्शी इमेज बनाता है"""
+def render_word_badge(word, color_hex, font_size=110):
     font = get_bold_font(font_size)
     pad = 40
     dummy = Image.new("RGBA", (10, 10))
@@ -92,7 +133,6 @@ def render_word_badge(word, color_hex, font_size=115):
     th = bbox[3] - bbox[1] + pad * 2
 
     img = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
-    # सॉफ्ट ड्रॉप शैडो
     shadow = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
     s_draw = ImageDraw.Draw(shadow)
     s_draw.text(
@@ -106,7 +146,6 @@ def render_word_badge(word, color_hex, font_size=115):
     shadow = shadow.filter(ImageFilter.GaussianBlur(6))
     img = Image.alpha_composite(img, shadow)
 
-    # मुख्य चमकदार अक्षर + मोटा काला बॉर्डर
     main_draw = ImageDraw.Draw(img)
     main_draw.text(
         (pad, pad),
@@ -120,7 +159,6 @@ def render_word_badge(word, color_hex, font_size=115):
 
 
 def create_outro_frame():
-    """अंत में दिखने वाला डार्क प्रोफेशनल Outro फ्रेम बनाता है"""
     img = Image.new("RGBA", (W, H), (8, 8, 12, 255))
     draw = ImageDraw.Draw(img)
 
@@ -152,18 +190,21 @@ def create_outro_frame():
 
 
 def build_reel():
-    script_text = get_dynamic_shayari()
+    script_text, keyword = get_payload_data()
     audio_file = "voice.mp3"
-    print("Activepieces/Gemini Shayari:", script_text)
+    bg_file = "bg.mp4"
+    print("Received Script:", script_text)
+    print("Received Keyword:", keyword)
 
-    # 1. आवाज़ और शब्द टाइमिंग जनरेट करें
+    # 1. Awaaz aur word timing banayein
     timings = asyncio.run(generate_voice_and_timings(script_text, audio_file))
     voice_clip = AudioFileClip(audio_file)
     main_duration = voice_clip.duration + 0.5
 
-    # 2. बैकग्राउंड वीडियो लोड करें और 9:16 (1080x1920) में सेट करें
-    if os.path.exists(BG_VIDEO_PATH):
-        bg = VideoFileClip(BG_VIDEO_PATH).without_audio()
+    # 2. Keyword se Pexels background video download karein
+    has_bg = download_pexels_bg(keyword, bg_file)
+    if has_bg and os.path.exists(bg_file):
+        bg = VideoFileClip(bg_file).without_audio()
         if bg.duration < main_duration:
             bg = bg.loop(duration=main_duration)
         else:
@@ -177,7 +218,7 @@ def build_reel():
     else:
         bg = ColorClip(size=(W, H), color=(15, 18, 28), duration=main_duration)
 
-    # 3. 3-लाइन स्टैक्ड वायरल कैप्शन (हरा -> सफेद -> पीला) + पॉप-इन एनिमेशन
+    # 3. 3-Line Viral Pop-in Captions (Hara -> Safed -> Peela)
     colors = ["#39FF14", "#FFFFFF", "#FFD700"]
     y_positions = [260, 410, 560]
     text_clips = []
@@ -206,7 +247,7 @@ def build_reel():
 
     main_video = CompositeVideoClip([bg] + text_clips, size=(W, H)).set_audio(voice_clip)
 
-    # 4. अंत में 2.2 सेकंड का Outro जोड़ें
+    # 4. Outro jodein
     outro_frame = create_outro_frame()
     outro_clip = ImageClip(outro_frame).set_duration(2.2).fadein(0.3)
 
