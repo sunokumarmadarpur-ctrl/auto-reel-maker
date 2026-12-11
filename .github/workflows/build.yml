@@ -1,0 +1,36 @@
+name: Build Auto Reel
+
+on:
+  repository_dispatch:
+    types: [generate-reel]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Hindi Fonts and Python Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-devanagari ffmpeg
+          pip install edge-tts moviepy==1.0.3 pillow requests numpy
+
+      - name: Generate Reel Video
+        env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          REEL_SCRIPT: ${{ github.event.client_payload.script }}
+          REEL_KEYWORD: ${{ github.event.client_payload.keyword }}
+        run: python make_reel.py
+
+      - name: Save Video to Repo
+        run: |
+          git config user.name "AutoReelBot"
+          git config user.email "bot@users.noreply.github.com"
+          git add final_reel.mp4
+          git commit -m "Update final_reel.mp4" || exit 0
+          git push
