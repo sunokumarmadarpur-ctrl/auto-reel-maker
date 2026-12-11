@@ -20,6 +20,8 @@ KEYWORD = os.environ.get("REEL_KEYWORD", "dark night motivation").strip()
 W, H = 1080, 1920
 
 def get_hindi_font(size):
+    if os.path.exists("/tmp/fonts/NotoSansDevanagari-Bold.ttf"):
+        return ImageFont.truetype("/tmp/fonts/NotoSansDevanagari-Bold.ttf", size)
     matches = glob.glob("/usr/share/fonts/**/*Devanagari*.ttf", recursive=True)
     if matches:
         return ImageFont.truetype(matches[0], size)
@@ -101,6 +103,7 @@ def render_karaoke_frame(words_list, active_idx):
     start_x = (W - total_w) // 2
     y = int(H * 0.54)
 
+    # पीछे हल्का डार्क बॉक्स
     draw.rounded_rectangle(
         [start_x - 32, y - 22, start_x + total_w + 32, y + max_h + 26],
         radius=24,
@@ -111,6 +114,7 @@ def render_karaoke_frame(words_list, active_idx):
     for idx, w in enumerate(words_list):
         ww = word_widths[idx]
         if idx == active_idx:
+            # बोले जा रहे शब्द के पीछे चमकता नारंगी बॉक्स और सफेद अक्षर
             draw.rounded_rectangle(
                 [cur_x - 12, y - 10, cur_x + ww + 12, y + max_h + 14],
                 radius=14,
@@ -118,6 +122,7 @@ def render_karaoke_frame(words_list, active_idx):
             )
             draw.text((cur_x, y), w, font=font, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
         else:
+            # बाकी शब्द चमकते सफेद रंग में
             draw.text((cur_x, y), w, font=font, fill=(245, 245, 245, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
         cur_x += ww + space_w
 
