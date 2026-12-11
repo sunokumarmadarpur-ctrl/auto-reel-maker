@@ -1,6 +1,6 @@
 import asyncio
 import os
-import random
+import sys
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import edge_tts
@@ -13,25 +13,41 @@ from moviepy.editor import (
     concatenate_videoclips,
 )
 
-# ================= सेटिंग्स (यहाँ से बदल सकते हैं) =================
-SHAYARI_LIST = [
-    "Kitabo Sey Sikhoge Toh Nind Ayegi, Aur Jindagi Sey Sikhoge Toh Nind Udjayegi!",
-    "Faulad Si Zidd Seene Mein Paalte Raho, Jo Aaj Puchte Hain Aukat Kal Salam Karenge!",
-    "Mehnat Itni Khamoshi Se Karo, Ki Tumhari Kamyabi Shor Macha De!",
-    "Waqt Sabka Aata Hai Bas Sabr Rakho, Khud Par Bharosa Aur Mehnat Jari Rakho!",
-]
-
-VOICE = "hi-IN-MadhurNeural"  # दमदार पुरुष आवाज़ (महिला आवाज़ के लिए: hi-IN-SwaraNeural)
+# ================= सेटिंग्स =================
+VOICE = "hi-IN-MadhurNeural"         # दमदार पुरुष आवाज़ (महिला आवाज़ के लिए: hi-IN-SwaraNeural)
 OUTRO_TEXT = "Jindagi Se Sikho!\n...Subscribe Now..."
 CHANNEL_HANDLE = "@satyamBaih"
-BG_VIDEO_PATH = "bg.mp4"       # आपकी रिपॉजिटरी में मौजूद बैकग्राउंड वीडियो
-OUTPUT_VIDEO_PATH = "output.mp4"
-W, H = 1080, 1920              # Full HD Shorts साइज़
-# ===============================================================
+BG_VIDEO_PATH = "bg.mp4"             # रिपॉजिटरी का बैकग्राउंड वीडियो (यदि हो)
+OUTPUT_VIDEO_PATH = "final_reel.mp4"
+W, H = 1080, 1920                    # Full HD Shorts साइज़
+# ==========================================
+
+
+def get_dynamic_shayari():
+    """Activepieces / GitHub Workflow से आई Gemini की शायरी पढ़ता है"""
+    # 1. Environment Variables से चेक करें (Activepieces workflow_dispatch inputs)
+    for env_key in ["SHAYARI_TEXT", "SHAYARI", "TEXT", "PROMPT_TEXT", "INPUT_TEXT", "CAPTION"]:
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+
+    # 2. अगर Command Line Argument से भेजा गया हो
+    if len(sys.argv) > 1 and sys.argv[1].strip():
+        return " ".join(sys.argv[1:]).strip()
+
+    # 3. अगर रिपॉजिटरी में किसी टेक्स्ट फाइल में सेव किया गया हो
+    for txt_file in ["shayari.txt", "text.txt", "script.txt", "input.txt"]:
+        if os.path.exists(txt_file):
+            with open(txt_file, "r", encoding="utf-8") as f:
+                content = f.read().strip()
+                if content:
+                    return content
+
+    raise ValueError("Activepieces se koi Shayari text nahi mila! Workflow inputs check karein.")
 
 
 def get_bold_font(size):
-    """GitHub Ubuntu या Windows पर उपलब्ध सबसे मोटा (Bold) फ़ॉन्ट चुनता है"""
+    """GitHub Ubuntu पर उपलब्ध सबसे मोटा (Bold) फ़ॉन्ट चुनता है"""
     font_candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
@@ -44,7 +60,7 @@ def get_bold_font(size):
 
 
 async def generate_voice_and_timings(text, audio_path):
-    """आवाज़ (MP3) और हर एक शब्द की सटीक टाइमिंग निकालता है"""
+    """Gemini की शायरी से आवाज़ (MP3) और हर शब्द की सटीक टाइमिंग निकालता है"""
     communicate = edge_tts.Communicate(text, VOICE, rate="-5%", pitch="-2Hz")
     word_timings = []
 
@@ -111,7 +127,6 @@ def create_outro_frame():
     title_font = get_bold_font(76)
     handle_font = get_bold_font(48)
 
-    # मुख्य CTA टेक्स्ट (बीच में)
     bbox = draw.multiline_textbbox((0, 0), OUTRO_TEXT, font=title_font, align="center", spacing=25)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
     draw.multiline_text(
@@ -125,7 +140,6 @@ def create_outro_frame():
         stroke_fill="#FFD700",
     )
 
-    # नीचे चैनल हैंडल
     h_bbox = draw.textbbox((0, 0), CHANNEL_HANDLE, font=handle_font)
     hw = h_bbox[2] - h_bbox[0]
     draw.text(
@@ -138,9 +152,9 @@ def create_outro_frame():
 
 
 def build_reel():
-    script_text = random.choice(SHAYARI_LIST)
+    script_text = get_dynamic_shayari()
     audio_file = "voice.mp3"
-    print("Selected Shayari:", script_text)
+    print("Activepieces/Gemini Shayari:", script_text)
 
     # 1. आवाज़ और शब्द टाइमिंग जनरेट करें
     timings = asyncio.run(generate_voice_and_timings(script_text, audio_file))
@@ -159,18 +173,15 @@ def build_reel():
             bg = bg.crop(x_center=bg.w / 2, width=W)
         else:
             bg = bg.resize(width=W)
-        # हल्का सिनेमैटिक ज़ूम-इन इफ़ेक्ट
         bg = bg.resize(lambda t: 1.0 + 0.04 * (t / main_duration))
     else:
-        # अगर bg.mp4 न मिले तो डार्क बैकग्राउंड लेगा
         bg = ColorClip(size=(W, H), color=(15, 18, 28), duration=main_duration)
 
     # 3. 3-लाइन स्टैक्ड वायरल कैप्शन (हरा -> सफेद -> पीला) + पॉप-इन एनिमेशन
-    colors = ["#39FF14", "#FFFFFF", "#FFD700"]  # लाइन 1: हरा, लाइन 2: सफेद, लाइन 3: पीला
-    y_positions = [260, 410, 560]               # ऊपर से नीचे तीनों लाइनों की जगह
+    colors = ["#39FF14", "#FFFFFF", "#FFD700"]
+    y_positions = [260, 410, 560]
     text_clips = []
 
-    # शब्दों को 3-3 के समूह (Group) में बाँटें
     for group_idx in range(0, len(timings), 3):
         group = timings[group_idx : group_idx + 3]
         group_end = (
@@ -188,7 +199,6 @@ def build_reel():
                 ImageClip(word_img)
                 .set_start(w_start)
                 .set_duration(w_dur)
-                # पॉप-इन बाउंस इफ़ेक्ट (शुरुआती 0.12 सेकंड में तेज़ ज़ूम सेटल)
                 .resize(lambda t: 1.22 - 0.22 * min(t / 0.12, 1.0))
                 .set_position((90, y_positions[line_idx]))
             )
