@@ -1,9 +1,15 @@
 import os
+import glob
 import asyncio
 import random
 import requests
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+# MoviePy 1.0.3 और नए Pillow के क्रैश को रोकने के लिए फिक्स
+if not hasattr(Image, "ANTIALIAS"):
+    Image.ANTIALIAS = Image.LANCZOS
+
 import edge_tts
 from moviepy.editor import VideoFileClip, AudioFileClip, ImageClip, CompositeVideoClip, concatenate_videoclips
 
@@ -12,7 +18,12 @@ SCRIPT_TEXT = os.environ.get("REEL_SCRIPT", "अगर आज तुमने �
 KEYWORD = os.environ.get("REEL_KEYWORD", "dark night motivation").strip()
 
 W, H = 1080, 1920
-FONT_PATH = "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf"
+
+def get_hindi_font(size):
+    matches = glob.glob("/usr/share/fonts/**/*Devanagari*.ttf", recursive=True)
+    if matches:
+        return ImageFont.truetype(matches[0], size)
+    return ImageFont.load_default()
 
 async def generate_voice_with_timings(text, out_mp3):
     communicate = edge_tts.Communicate(text, "hi-IN-MadhurNeural", rate="+5%", pitch="-2Hz")
@@ -32,12 +43,17 @@ async def generate_voice_with_timings(text, out_mp3):
     return word_timings
 
 def fetch_pixabay_videos(keyword, count=3):
+    if not PIXABAY_KEY:
+        raise RuntimeError("PIXABAY_API_KEY खाली है! GitHub Settings -> Secrets में चेक करें।")
     urls = []
     for q in [keyword, "dark cinematic night", "abstract dark"]:
         api_url = f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={requests.utils.quote(q)}&per_page=15"
         try:
-            res = requests.get(api_url, timeout=15).json()
-            hits = res.get("hits", [])
+            res = requests.get(api_url, timeout=15)
+            if res.status_code != 200:
+                print("Pixabay status:", res.status_code, res.text[:200])
+                continue
+            hits = res.json().get("hits", [])
             random.shuffle(hits)
             for h in hits:
                 v_files = h.get("videos", {})
@@ -71,10 +87,7 @@ def fit_vertical(clip, target_duration):
 def render_karaoke_frame(words_list, active_idx):
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.truetype(FONT_PATH, 74)
-    except:
-        font = ImageFont.load_default()
+    font = get_hindi_font(74)
 
     space_w = 22
     word_widths = []
@@ -88,7 +101,6 @@ def render_karaoke_frame(words_list, active_idx):
     start_x = (W - total_w) // 2
     y = int(H * 0.54)
 
-    # पीछे हल्का डार्क बैकग्राउंड पट्टी
     draw.rounded_rectangle(
         [start_x - 32, y - 22, start_x + total_w + 32, y + max_h + 26],
         radius=24,
@@ -99,7 +111,6 @@ def render_karaoke_frame(words_list, active_idx):
     for idx, w in enumerate(words_list):
         ww = word_widths[idx]
         if idx == active_idx:
-            # बोले जा रहे शब्द के पीछे चमकता नारंगी-पीला बॉक्स और सफेद टेक्स्ट
             draw.rounded_rectangle(
                 [cur_x - 12, y - 10, cur_x + ww + 12, y + max_h + 14],
                 radius=14,
@@ -107,13 +118,13 @@ def render_karaoke_frame(words_list, active_idx):
             )
             draw.text((cur_x, y), w, font=font, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
         else:
-            # बाकी शब्द चमकते सफेद/हल्के पीले रंग में
             draw.text((cur_x, y), w, font=font, fill=(245, 245, 245, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
         cur_x += ww + space_w
 
     return np.array(img)
 
 def build_video():
+    print("Step 1: Generating Hindi voice...")
     timings = asyncio.run(generate_voice_with_timings(SCRIPT_TEXT, "voice.mp3"))
     audio = AudioFileClip("voice.mp3")
     total_dur = audio.duration + 0.4
@@ -123,9 +134,10 @@ def build_video():
         step = audio.duration / max(len(words), 1)
         timings = [{"word": w, "start": i * step, "end": (i + 1) * step} for i, w in enumerate(words)]
 
+    print("Step 2: Fetching Pixabay videos...")
     video_urls = fetch_pixabay_videos(KEYWORD, count=3)
     if not video_urls:
-        raise RuntimeError("No videos fetched from Pixabay!")
+        raise RuntimeError("Pixabay से कोई वीडियो नहीं मिला!")
 
     clip_files = []
     for idx, url in enumerate(video_urls):
@@ -135,12 +147,12 @@ def build_video():
             f.write(r.content)
         clip_files.append(fname)
 
+    print("Step 3: Merging clips and captions...")
     part_dur = total_dur / len(clip_files)
     processed_clips = [fit_vertical(VideoFileClip(fn).without_audio(), part_dur) for fn in clip_files]
     bg_video = concatenate_videoclips(processed_clips, method="compose")
     dark_overlay = ImageClip(np.full((H, W, 4), (0, 0, 0, 75), dtype=np.uint8)).set_duration(total_dur)
 
-    # 3-3 शब्दों के ग्रुप में शब्द-दर-शब्द कलर हाईलाइट कैप्शन
     caption_clips = []
     group_size = 3
     for g_start in range(0, len(timings), group_size):
@@ -157,6 +169,7 @@ def build_video():
 
     final = CompositeVideoClip([bg_video, dark_overlay] + caption_clips).set_audio(audio)
     final.write_videofile("final_reel.mp4", fps=30, codec="libx264", audio_codec="aac", preset="fast", threads=4)
+    print("SUCCESS: final_reel.mp4 created!")
 
 if __name__ == "__main__":
     build_video()
