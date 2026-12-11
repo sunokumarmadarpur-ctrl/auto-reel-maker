@@ -20,6 +20,7 @@ from moviepy.editor import (
     concatenate_videoclips,
     concatenate_audioclips,
 )
+from moviepy.audio.AudioClip import AudioArrayClip
 
 PIXABAY_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
 SCRIPT_TEXT = os.environ.get("REEL_SCRIPT", "खामोशी से अपनी पहचान बनाते रहो। वक्त खुद बताएगा कि तुम्हारा नाम क्या है।").strip()
@@ -138,19 +139,43 @@ def fetch_pixabay_videos(keyword, count=3):
     return urls
 
 
+def create_whoosh_bass_sfx(start_time, fps=44100):
+    """क्लिप कट पर बजने वाला सिनेमैटिक Whoosh + Deep Bass Hit साउंड इफ़ेक्ट बनाता है"""
+    dur = 0.42
+    t = np.linspace(0, dur, int(fps * dur), endpoint=False)
+    rng = np.random.default_rng(42)
+
+    # फ़िल्टर की गई एयर Whoosh आवाज़
+    noise = rng.normal(0, 1, len(t))
+    kernel = np.ones(18) / 18.0
+    smooth_noise = np.convolve(noise, kernel, mode="same")
+    whoosh_env = np.sin(np.pi * (t / dur)) ** 1.6
+    whoosh = smooth_noise * whoosh_env * 0.45
+
+    # डीप सिनेमैटिक बेस थम्प (115Hz से 38Hz ड्रॉप)
+    freq = 115.0 * np.exp(-4.5 * t) + 38.0
+    phase = 2.0 * np.pi * np.cumsum(freq) / fps
+    bass_env = np.exp(-7.5 * t)
+    bass = np.sin(phase) * bass_env * 0.65
+
+    wave = np.clip((whoosh + bass) * 0.55, -1.0, 1.0)
+    stereo = np.column_stack((wave, wave)).astype(np.float32)
+    return AudioArrayClip(stereo, fps=fps).set_start(max(start_time - 0.08, 0.0))
+
+
 def create_vignette_overlay(duration):
-    """किनारों पर हल्का डार्क विनेट और सिनेमैटिक डेप्थ बनाता है"""
+    """किनारों पर गहरा डार्क विनेट और सिनेमैटिक डेप्थ बनाता है"""
     y, x = np.ogrid[:H, :W]
     cx, cy = W / 2.0, H / 2.0
-    dist = np.sqrt(((x - cx) / (W * 0.65)) ** 2 + ((y - cy) / (H * 0.65)) ** 2)
-    alpha = np.clip((dist - 0.35) * 145 + 55, 55, 190).astype(np.uint8)
+    dist = np.sqrt(((x - cx) / (W * 0.62)) ** 2 + ((y - cy) / (H * 0.62)) ** 2)
+    alpha = np.clip((dist - 0.30) * 155 + 65, 65, 205).astype(np.uint8)
     overlay = np.zeros((H, W, 4), dtype=np.uint8)
     overlay[:, :, 3] = alpha
     return ImageClip(overlay).set_duration(duration)
 
 
 def apply_cinematic_zoom_and_shake(clip, target_duration, is_transition_in=False):
-    """स्मूथ ज़ूम-आउट + क्लिप बदलने पर Shake Transition और Flash इफ़ेक्ट लगाता है"""
+    """स्मूथ ज़ूम-आउट + क्लिप बदलने पर Shake Transition और गहरा कंट्रास्ट लगाता है"""
     if clip.duration < target_duration:
         loops = int(target_duration / clip.duration) + 1
         clip = concatenate_videoclips([clip] * loops)
@@ -172,7 +197,6 @@ def apply_cinematic_zoom_and_shake(clip, target_duration, is_transition_in=False
 
     def process_frame(get_frame, t):
         progress = min(max(t / max(target_duration, 0.01), 0.0), 1.0)
-        # स्मूथ Ease-Out ज़ूम-आउट (1.16x से 1.02x)
         ease_out = 1.0 - (1.0 - progress) ** 2
         scale = 1.16 - (0.14 * ease_out)
 
@@ -188,7 +212,6 @@ def apply_cinematic_zoom_and_shake(clip, target_duration, is_transition_in=False
             if t < 0.16:
                 flash_alpha = 0.55 * (1.0 - (t / 0.16))
 
-        # क्लिप खत्म होने से ठीक 0.15 सेकंड पहले हल्का ज़ूम पल्स (Whip-out)
         time_left = target_duration - t
         if time_left < 0.15:
             out_progress = 1.0 - (time_left / 0.15)
@@ -197,8 +220,9 @@ def apply_cinematic_zoom_and_shake(clip, target_duration, is_transition_in=False
         frame = get_frame(t)
         pil_img = Image.fromarray(frame)
 
-        # हल्का सिनेमैटिक कंट्रास्ट बूस्ट
-        pil_img = ImageEnhance.Contrast(pil_img).enhance(1.12)
+        # धुंधले शॉट्स को साफ़ और गहरा बनाने के लिए कंट्रास्ट व शार्पनेस बूस्ट
+        pil_img = ImageEnhance.Contrast(pil_img).enhance(1.22)
+        pil_img = ImageEnhance.Sharpness(pil_img).enhance(1.18)
 
         zw, zh = int(W * scale), int(H * scale)
         resized = pil_img.resize((zw, zh), Image.LANCZOS)
@@ -237,9 +261,9 @@ def render_word_badge(word, color_rgb, font_size=96):
         (pad + 6, pad + 10),
         word,
         font=font,
-        fill=(0, 0, 0, 220),
+        fill=(0, 0, 0, 225),
         stroke_width=8,
-        stroke_fill=(0, 0, 0, 220),
+        stroke_fill=(0, 0, 0, 225),
     )
     shadow = shadow.filter(ImageFilter.GaussianBlur(6))
     img = Image.alpha_composite(img, shadow)
@@ -296,7 +320,6 @@ def build_video():
     if current_group:
         groups.append(current_group)
 
-    # 3-लाइन स्टैक्ड वायरल स्टाइल: लाइन 1 नियॉन ग्रीन, लाइन 2 सफेद, लाइन 3 गोल्डन पीला
     line_colors = [
         (57, 255, 20, 255),    # नियॉन ग्रीन
         (255, 255, 255, 255),  # चमकदार सफेद
@@ -306,7 +329,11 @@ def build_video():
 
     caption_clips = []
     for g_idx, group in enumerate(groups):
-        group_end = groups[g_idx + 1][0]["start"] if (g_idx + 1) < len(groups) else total_dur
+        # आखिरी शब्द बोलने के ठीक 0.35s बाद टेक्स्ट साफ़ गायब हो जाएगा (अंत में चिपकेगा नहीं)
+        if (g_idx + 1) < len(groups):
+            group_end = groups[g_idx + 1][0]["start"]
+        else:
+            group_end = min(group[-1]["end"] + 0.35, voice_audio.duration)
 
         for idx_in_group, item in enumerate(group):
             t_start = item["start"]
@@ -322,8 +349,12 @@ def build_video():
             )
             caption_clips.append(clip)
 
-    # इमोशनल मोटिवेशनल बैकग्राउंड म्यूजिक (22% वॉल्यूम)
-    final_audio = voice_audio
+    # ऑडियो ट्रैक: वॉइस + BGM + हर क्लिप कट पर Whoosh/Bass SFX
+    audio_tracks = [voice_audio]
+    for idx in range(1, len(clip_files)):
+        cut_time = idx * part_dur
+        audio_tracks.append(create_whoosh_bass_sfx(cut_time))
+
     try:
         bgm_url = "https://cdn.pixabay.com/download/audio/2022/05/27/audio_1808fbf07a.mp3"
         bgm_res = requests.get(bgm_url, timeout=15)
@@ -331,9 +362,11 @@ def build_video():
             with open("bgm.mp3", "wb") as f:
                 f.write(bgm_res.content)
             bgm_clip = AudioFileClip("bgm.mp3").subclip(0, total_dur).volumex(0.22)
-            final_audio = CompositeAudioClip([voice_audio, bgm_clip])
+            audio_tracks.append(bgm_clip)
     except Exception as e:
         print("BGM skipped:", e)
+
+    final_audio = CompositeAudioClip(audio_tracks)
 
     final = CompositeVideoClip([bg_video, vignette_overlay] + caption_clips).set_audio(final_audio)
     final.write_videofile("final_reel.mp4", fps=30, codec="libx264", audio_codec="aac", preset="fast", threads=4)
