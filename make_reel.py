@@ -122,7 +122,6 @@ async def generate_motivational_voice_reel(full_text):
 
     for idx, line in enumerate(raw_lines):
         part_mp3 = f"line_{idx}.mp3"
-        # पूरी रील में एकसमान भारी और दमदार मोटिवेशनल पुरुष आवाज़
         voice = "hi-IN-MadhurNeural"
         rate = "-5%"
         pitch = "-4Hz"
@@ -182,17 +181,14 @@ def create_builtin_dark_bgm(duration, fps=44100):
     num_samples = int(fps * duration)
     t = np.linspace(0, duration, num_samples, endpoint=False)
 
-    # गहरा सिनेमैटिक सब-बेस और डार्क कॉर्ड (D Minor मूड: 73.4Hz, 110Hz, 146.8Hz)
     drone = (
         0.45 * np.sin(2.0 * np.pi * 73.42 * t)
         + 0.30 * np.sin(2.0 * np.pi * 110.00 * t + 0.4)
         + 0.20 * np.sin(2.0 * np.pi * 146.83 * t + 0.8)
     )
-    # धीमी लहरदार गूँज (Slow Atmospheric Swell)
     swell = 0.72 + 0.28 * np.sin(2.0 * np.pi * 0.22 * t)
     drone = drone * swell
 
-    # हर 0.85 सेकंड पर धीमी मोटिवेशनल हार्टबीट बेस पल्स
     beat_period = 0.85
     beat_phase = np.mod(t, beat_period)
     pulse1 = np.exp(-18.0 * beat_phase) * np.sin(2.0 * np.pi * 52.0 * beat_phase)
@@ -204,14 +200,13 @@ def create_builtin_dark_bgm(duration, fps=44100):
     )
     heartbeat = (pulse1 + pulse2) * 0.55
 
-    # स्मूथ स्टार्ट और अंत में 1.0 सेकंड का फ़ेड-आउट
     fade_in = np.clip(t / 0.5, 0.0, 1.0)
     fade_out = np.clip((duration - t) / 1.0, 0.0, 1.0)
     env = fade_in * fade_out
 
     mix = np.clip((drone * 0.14 + heartbeat * 0.18) * env, -1.0, 1.0)
     stereo = np.column_stack((mix, mix)).astype(np.float32)
-    return AudioArrayClip(stereo, fps=fps)
+    return AudioArrayClip(stereo, fps=fps).set_duration(duration)
 
 
 def create_whoosh_bass_sfx(start_time, fps=44100):
@@ -233,7 +228,7 @@ def create_whoosh_bass_sfx(start_time, fps=44100):
 
     wave = np.clip((whoosh + bass) * 0.55, -1.0, 1.0)
     stereo = np.column_stack((wave, wave)).astype(np.float32)
-    return AudioArrayClip(stereo, fps=fps).set_start(max(start_time - 0.08, 0.0))
+    return AudioArrayClip(stereo, fps=fps).set_duration(dur).set_start(max(start_time - 0.08, 0.0))
 
 
 def create_vignette_overlay(duration):
@@ -304,11 +299,9 @@ def apply_cinematic_zoom_and_shake(clip, target_duration, is_transition_in=False
         flash_alpha = 0.0
         fade_in_mult = 1.0
 
-        # पहली क्लिप के शुरुआती 0.25 सेकंड में स्मूथ डार्क-टू-क्लियर एंट्री
         if is_first_clip and t < 0.25:
             fade_in_mult = 0.35 + 0.65 * (t / 0.25)
 
-        # क्लिप बदलने पर (शुरुआती 0.35 सेकंड) कैमरा शेक + व्हिप ज़ूम + व्हाइट फ्लैश
         if is_transition_in and t < 0.35:
             decay = 1.0 - (t / 0.35)
             scale += 0.14 * (decay ** 2)
@@ -325,7 +318,6 @@ def apply_cinematic_zoom_and_shake(clip, target_duration, is_transition_in=False
         frame = get_frame(t)
         pil_img = Image.fromarray(frame)
 
-        # डार्क मोटिवेशनल ग्रेडिंग: गहरा कंट्रास्ट + शार्पनेस + हल्का मूडी टोन
         pil_img = ImageEnhance.Brightness(pil_img).enhance(0.88 * fade_in_mult)
         pil_img = ImageEnhance.Contrast(pil_img).enhance(1.25)
         pil_img = ImageEnhance.Sharpness(pil_img).enhance(1.20)
@@ -456,13 +448,12 @@ def build_video():
             )
             caption_clips.append(clip)
 
-    # ऑडियो ट्रैक: कड़क वॉइस + इन-बिल्ट डार्क BGM (स्मूथ फ़ेड-आउट के साथ) + हर कट पर Whoosh/Bass SFX
     audio_tracks = [voice_audio, create_builtin_dark_bgm(total_dur)]
     for idx in range(1, len(clip_files)):
         cut_time = idx * part_dur
         audio_tracks.append(create_whoosh_bass_sfx(cut_time))
 
-    final_audio = CompositeAudioClip(audio_tracks)
+    final_audio = CompositeAudioClip(audio_tracks).set_duration(total_dur).set_fps(44100)
 
     final = CompositeVideoClip([bg_video, vignette_overlay, watermark_clip] + caption_clips).set_audio(final_audio)
     final.write_videofile("final_reel.mp4", fps=30, codec="libx264", audio_codec="aac", preset="fast", threads=4)
