@@ -18,7 +18,6 @@ from moviepy.editor import (
     CompositeVideoClip,
     CompositeAudioClip,
     concatenate_videoclips,
-    concatenate_audioclips,
 )
 from moviepy.audio.AudioClip import AudioArrayClip
 
@@ -30,10 +29,9 @@ SCRIPT_TEXT = os.environ.get(
 KEYWORD = os.environ.get("REEL_KEYWORD", "dark night motivation").strip()
 BRAND_HANDLE = "@sonu_motivation_official"
 
-# ElevenLabs API Key और पुरुष + महिला की जुगलबंदी आवाज़ें
+# ElevenLabs API Key (संतुलित सेटिंग्स के साथ ताकि हिंदी एकदम साफ़ और बिना अटके बोले)
 ELEVENLABS_API_KEY = "sk_6a93301f102996426c8e7d5d3ef5716dc74eaab871b0d06a"
-ELEVENLABS_MALE_VOICE = "pNInz6obpgDQGcFmaJgB"    # Adam (गहरी और कड़क पुरुष आवाज़)
-ELEVENLABS_FEMALE_VOICE = "EXAVITQu4vr4xnSDxMaL"  # Bella (दिल को छूने वाली मखमली महिला आवाज़)
+ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam (गहरी और कड़क पुरुष आवाज़)
 
 W, H = 1080, 1920
 
@@ -58,34 +56,35 @@ def get_font(text, size):
     return ImageFont.load_default()
 
 
-def generate_elevenlabs_tts(text, voice_id, out_mp3):
-    """पहला नंबर: ElevenLabs Multilingual v2 से असली इंसान जैसी गहरी और भावुक आवाज़"""
+def generate_elevenlabs_full_audio(full_text, out_mp3):
+    """पूरी शायरी को एक ही फ्लो में ElevenLabs से जनरेट करता है ताकि बीच में आवाज़ न टूटे"""
     if not ELEVENLABS_API_KEY:
         return False
 
-    url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}"
     headers = {
         "xi-api-key": ELEVENLABS_API_KEY,
         "Content-Type": "application/json",
         "Accept": "audio/mpeg",
     }
+    # उच्च stability (0.75) और कम style (0.15) रखने से हिंदी उच्चारण कभी नहीं बिगड़ता
     payload = {
-        "text": text,
+        "text": full_text,
         "model_id": "eleven_multilingual_v2",
         "voice_settings": {
-            "stability": 0.50,
-            "similarity_boost": 0.82,
-            "style": 0.42,
+            "stability": 0.75,
+            "similarity_boost": 0.75,
+            "style": 0.15,
             "use_speaker_boost": True,
         },
     }
 
     try:
-        res = requests.post(url, headers=headers, json=payload, timeout=30)
-        if res.status_code == 200 and len(res.content) > 1000:
+        res = requests.post(url, headers=headers, json=payload, timeout=35)
+        if res.status_code == 200 and len(res.content) > 2000:
             with open(out_mp3, "wb") as f:
                 f.write(res.content)
-            print(f"ElevenLabs voice ({voice_id}) generated successfully!")
+            print("Full smooth voice generated via ElevenLabs!")
             return True
         else:
             print(f"ElevenLabs fallback ({res.status_code}): {res.text[:140]}")
@@ -96,17 +95,9 @@ def generate_elevenlabs_tts(text, voice_id, out_mp3):
 
 
 def fallback_google_tts(text, out_mp3):
-    """आखिरी बैकअप: Google हिंदी TTS"""
     url = "https://translate.googleapis.com/translate_tts"
-    params = {
-        "ie": "UTF-8",
-        "client": "gtx",
-        "tl": "hi",
-        "q": text,
-    }
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-    }
+    params = {"ie": "UTF-8", "client": "gtx", "tl": "hi", "q": text}
+    headers = {"User-Agent": "Mozilla/5.0"}
     res = requests.get(url, params=params, headers=headers, timeout=15)
     if res.status_code == 200 and len(res.content) > 500:
         with open(out_mp3, "wb") as f:
@@ -115,24 +106,48 @@ def fallback_google_tts(text, out_mp3):
     raise RuntimeError(f"Fallback TTS भी फेल हुआ: HTTP {res.status_code}")
 
 
-async def generate_single_line_voice(text, is_female, out_mp3):
-    """1. पहले ElevenLabs (पुरुष/महिला जुगलबंदी) -> 2. उसके बाद Edge TTS -> 3. Google TTS"""
-    el_voice_id = ELEVENLABS_FEMALE_VOICE if is_female else ELEVENLABS_MALE_VOICE
-    if generate_elevenlabs_tts(text, el_voice_id, out_mp3):
-        return []
+async def generate_smooth_full_voice(full_text):
+    """पूरी शायरी को एक साथ कड़क, साफ़ और बिना कटे हुए फ्लो में बनाता है"""
+    clean_lines = [ln.strip() for ln in re.split(r"[।\.?!]+", full_text) if ln.strip()]
+    if not clean_lines:
+        clean_lines = [full_text]
+    formatted_text = "। ".join(clean_lines) + "।"
 
-    edge_primary = "hi-IN-SwaraNeural" if is_female else "hi-IN-MadhurNeural"
-    rate = "-2%" if is_female else "-5%"
-    pitch = "+2Hz" if is_female else "-5Hz"
-    voices_to_try = [edge_primary, "hi-IN-MadhurNeural", "hi-IN-SwaraNeural"]
+    out_mp3 = "voice.mp3"
 
+    # 1. पहले ElevenLabs से एक ही फ्लो में आवाज़ जनरेट करना
+    if generate_elevenlabs_full_audio(formatted_text, out_mp3):
+        clip = AudioFileClip(out_mp3)
+        all_timings = []
+        total_chars = max(sum(len(ln) for ln in clean_lines), 1)
+        cursor = 0.0
+        for idx, line in enumerate(clean_lines):
+            line_dur = clip.duration * (len(line) / total_chars)
+            words = [w.strip() for w in line.split() if w.strip()]
+            w_total = max(sum(len(w) for w in words), 1)
+            w_cursor = cursor
+            for w in words:
+                wd = line_dur * (len(w) / w_total)
+                all_timings.append(
+                    {
+                        "word": w,
+                        "start": w_cursor,
+                        "end": w_cursor + wd,
+                        "line_idx": idx,
+                    }
+                )
+                w_cursor += wd
+            cursor += line_dur
+        return all_timings
+
+    # 2. बैकअप: Edge TTS (hi-IN-MadhurNeural — बिल्कुल video_2.mp4 जैसी कड़क और साफ़ आवाज़)
     for attempt in range(3):
-        current_voice = voices_to_try[attempt % len(voices_to_try)]
         try:
-            communicate = edge_tts.Communicate(text, current_voice, rate=rate, pitch=pitch)
-            word_timings = []
+            communicate = edge_tts.Communicate(
+                formatted_text, "hi-IN-MadhurNeural", rate="-3%", pitch="-3Hz"
+            )
+            raw_timings = []
             has_audio = False
-
             with open(out_mp3, "wb") as f:
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
@@ -141,76 +156,46 @@ async def generate_single_line_voice(text, is_female, out_mp3):
                     elif chunk["type"] == "WordBoundary":
                         start_sec = chunk["offset"] / 10_000_000
                         dur_sec = chunk["duration"] / 10_000_000
-                        word_timings.append(
+                        raw_timings.append(
                             {
                                 "word": chunk["text"],
                                 "start": start_sec,
                                 "end": start_sec + max(dur_sec, 0.15),
                             }
                         )
-
-            if has_audio and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 500:
-                return word_timings
+            if has_audio and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 1000:
+                print("Full smooth voice generated via Edge TTS!")
+                # हर शब्द को सही line_idx देना
+                all_timings = []
+                line_word_counts = [len(ln.split()) for ln in clean_lines]
+                w_idx = 0
+                for l_idx, count in enumerate(line_word_counts):
+                    for _ in range(count):
+                        if w_idx < len(raw_timings):
+                            clean_w = re.sub(r"[।\.?!]", "", raw_timings[w_idx]["word"]).strip()
+                            if clean_w:
+                                all_timings.append(
+                                    {
+                                        "word": clean_w,
+                                        "start": raw_timings[w_idx]["start"],
+                                        "end": raw_timings[w_idx]["end"],
+                                        "line_idx": l_idx,
+                                    }
+                                )
+                            w_idx += 1
+                return all_timings
         except Exception as e:
-            print(f"Edge TTS attempt {attempt + 1} failed ({current_voice}): {e}")
+            print(f"Edge TTS attempt {attempt + 1} failed: {e}")
             await asyncio.sleep(1.5)
 
-    print("Switching to fallback Google Hindi TTS...")
-    fallback_google_tts(text, out_mp3)
-    return []
-
-
-async def generate_motivational_voice_reel(full_text):
-    """पुरुष और महिला की दमदार जुगलबंदी में पूरी शायरी जनरेट करता है (1st Male, 2nd Female, 3rd Male, 4th Female)"""
-    raw_lines = [ln.strip() for ln in re.split(r"[।\.?!]+", full_text) if ln.strip()]
-    if not raw_lines:
-        raw_lines = [full_text]
-
-    audio_clips = []
-    all_timings = []
-    current_offset = 0.0
-
-    for idx, line in enumerate(raw_lines):
-        part_mp3 = f"line_{idx}.mp3"
-        # हर दूसरी लाइन पर महिला की भावुक आवाज़ और पहली/तीसरी पर पुरुष की कड़क आवाज़
-        is_female = (idx % 2 == 1)
-
-        line_timings = await generate_single_line_voice(line + "।", is_female, part_mp3)
-        clip = AudioFileClip(part_mp3)
-        audio_clips.append(clip)
-
-        # ElevenLabs या Google TTS में शब्दों की लंबाई के हिसाब से एकदम सटीक टाइमिंग निकालना
-        if not line_timings:
-            words = [re.sub(r"[।\.?!]", "", w).strip() for w in line.split() if w.strip()]
-            total_chars = max(sum(len(w) for w in words), 1)
-            cursor = 0.0
-            line_timings = []
-            for w in words:
-                w_dur = clip.duration * (len(w) / total_chars)
-                line_timings.append({"word": w, "start": cursor, "end": cursor + w_dur})
-                cursor += w_dur
-
-        for item in line_timings:
-            clean_w = re.sub(r"[।\.?!]", "", item["word"]).strip()
-            if clean_w:
-                all_timings.append(
-                    {
-                        "word": clean_w,
-                        "start": current_offset + item["start"],
-                        "end": current_offset + item["end"],
-                        "line_idx": idx,
-                    }
-                )
-
-        current_offset += clip.duration
-
-    merged_voice = concatenate_audioclips(audio_clips)
-    merged_voice.write_audiofile("voice.mp3", fps=44100, logger=None)
-    return all_timings
+    fallback_google_tts(formatted_text, out_mp3)
+    clip = AudioFileClip(out_mp3)
+    words = [re.sub(r"[।\.?!]", "", w).strip() for w in formatted_text.split() if w.strip()]
+    step = clip.duration / max(len(words), 1)
+    return [{"word": w, "start": i * step, "end": (i + 1) * step, "line_idx": i // 6} for i, w in enumerate(words)]
 
 
 def fetch_pixabay_videos(keyword, count=5):
-    """Pixabay से 5 अलग-अलग डार्क मोटिवेशनल क्लिप्स लाता है ताकि हर 2.5 सेकंड पर कट लगे"""
     urls = []
     for q in [keyword, "dark cinematic night", "lone man fog", "rain street night", "lion dark"]:
         api_url = f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={requests.utils.quote(q)}&per_page=15"
@@ -233,7 +218,6 @@ def fetch_pixabay_videos(keyword, count=5):
 
 
 def create_builtin_dark_bgm(duration, fps=44100):
-    """गहरा सिनेमैटिक डार्क ड्रोन + हार्टबीट BGM"""
     num_samples = int(fps * duration)
     t = np.linspace(0, duration, num_samples, endpoint=False)
 
@@ -266,7 +250,6 @@ def create_builtin_dark_bgm(duration, fps=44100):
 
 
 def create_whoosh_bass_sfx(start_time, fps=44100):
-    """क्लिप कट पर बजने वाला सिनेमैटिक Whoosh + Deep Bass Hit साउंड इफ़ेक्ट"""
     dur = 0.42
     t = np.linspace(0, dur, int(fps * dur), endpoint=False)
     rng = np.random.default_rng(42)
@@ -288,7 +271,6 @@ def create_whoosh_bass_sfx(start_time, fps=44100):
 
 
 def create_vignette_overlay(duration):
-    """किनारों पर गहरा डार्क विनेट और सिनेमैटिक डेप्थ"""
     y, x = np.ogrid[:H, :W]
     cx, cy = W / 2.0, H / 2.0
     dist = np.sqrt(((x - cx) / (W * 0.60)) ** 2 + ((y - cy) / (H * 0.60)) ** 2)
@@ -299,20 +281,20 @@ def create_vignette_overlay(duration):
 
 
 def create_top_hook_pill(duration):
-    """ऊपर की तरफ स्टॉप-स्क्रॉल हुक बैज जो शुरू के 3 सेकंड में दर्शक का ध्यान बांध ले"""
+    """बिना इमोजी का साफ़-सुथरा स्टॉप-स्क्रॉल बैज (ताकि कोई □ डिब्बा न बने)"""
     hook_dur = min(3.2, duration)
-    text = "अंत तक जरूर सुनना 🔥"
+    text = "अंत तक जरूर सुनना"
     font = get_font(text, 40)
-    pad_x, pad_y = 36, 18
+    pad_x, pad_y = 40, 18
     dummy = Image.new("RGBA", (10, 10))
     d = ImageDraw.Draw(dummy)
     bbox = d.textbbox((0, 0), text, font=font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    bw, bh = tw + pad_x * 2, th + pad_y * 2 + 6
+    bw, bh = tw + pad_x * 2, th + pad_y * 2 + 8
 
     img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([0, 0, bw, bh], radius=bh // 2, fill=(15, 15, 20, 210), outline=(255, 215, 0, 220), width=3)
+    draw.rounded_rectangle([0, 0, bw, bh], radius=bh // 2, fill=(15, 15, 20, 215), outline=(255, 215, 0, 220), width=3)
     draw.text((pad_x, pad_y), text, font=font, fill=(255, 220, 40, 255))
 
     return (
@@ -324,7 +306,6 @@ def create_top_hook_pill(duration):
 
 
 def create_watermark_clip(handle_text, duration):
-    """वीडियो के निचले हिस्से में @sonu_motivation_official का वाटरमार्क"""
     font = get_font(handle_text, 36)
     pad = 24
     dummy = Image.new("RGBA", (10, 10))
@@ -350,7 +331,6 @@ def create_watermark_clip(handle_text, duration):
     )
 
 
-# सुनहरे तैरते हुए कण (Floating Golden Embers VFX)
 EMBERS = [
     {
         "x": random.uniform(0, W),
@@ -365,7 +345,6 @@ EMBERS = [
 
 
 def apply_cinematic_zoom_and_shake(clip, target_duration, clip_idx, is_transition_in=False, is_first_clip=False):
-    """स्मूथ ज़ूम-आउट + Shake Transition + सिनेमैटिक डार्क-गोल्ड कलर ग्रेडिंग + तैरते हुए सुनहरे कण"""
     if clip.duration < target_duration:
         loops = int(target_duration / clip.duration) + 1
         clip = concatenate_videoclips([clip] * loops)
@@ -413,7 +392,6 @@ def apply_cinematic_zoom_and_shake(clip, target_duration, clip_idx, is_transitio
         frame = get_frame(t)
         pil_img = Image.fromarray(frame)
 
-        # मूवी जैसा गहरा कंट्रास्ट और शार्पनेस फ़िल्टर
         pil_img = ImageEnhance.Brightness(pil_img).enhance(0.84 * fade_in_mult)
         pil_img = ImageEnhance.Contrast(pil_img).enhance(1.30)
         pil_img = ImageEnhance.Sharpness(pil_img).enhance(1.24)
@@ -429,16 +407,14 @@ def apply_cinematic_zoom_and_shake(clip, target_duration, clip_idx, is_transitio
         cropped = resized.crop((left, top, left + W, top + H))
         arr = np.array(cropped, dtype=np.float32)
 
-        # सिनेमैटिक Teal & Warm Gold कलर ग्रेडिंग (Shadow में गहरा नीला, Highlight में सुनहरा टच)
-        arr[:, :, 0] = arr[:, :, 0] * 1.04  # Red/Gold boost
-        arr[:, :, 2] = arr[:, :, 2] * 1.06  # Deep moody blue tint
+        arr[:, :, 0] = arr[:, :, 0] * 1.04
+        arr[:, :, 2] = arr[:, :, 2] * 1.06
 
         if flash_alpha > 0.0:
             arr = arr * (1.0 - flash_alpha) + 255.0 * flash_alpha
 
         graded_img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).convert("RGBA")
 
-        # तैरते हुए सुनहरे कण (Floating Golden Embers VFX)
         overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         odraw = ImageDraw.Draw(overlay)
         global_t = t + clip_idx * 2.5
@@ -456,7 +432,6 @@ def apply_cinematic_zoom_and_shake(clip, target_duration, clip_idx, is_transitio
 
 
 def render_word_badge(word, color_rgb, font_size=98):
-    """हर शब्द को मोटी काली आउटलाइन और ड्रॉप शैडो के साथ पारदर्शी इमेज बनाता है"""
     font = get_font(word, font_size)
     pad = 45
     dummy = Image.new("RGBA", (10, 10))
@@ -493,11 +468,10 @@ def render_word_badge(word, color_rgb, font_size=98):
 
 
 def build_video():
-    timings = asyncio.run(generate_motivational_voice_reel(SCRIPT_TEXT))
+    timings = asyncio.run(generate_smooth_full_voice(SCRIPT_TEXT))
     voice_audio = AudioFileClip("voice.mp3")
     total_dur = voice_audio.duration + 0.4
 
-    # 5 अलग-अलग Pixabay क्लिप्स ताकि हर ~2.5 सेकंड पर तेज़ कट + शेक + फ़्लैश लगे
     video_urls = fetch_pixabay_videos(KEYWORD, count=5)
     if not video_urls:
         raise RuntimeError("Pixabay से कोई वीडियो नहीं मिला!")
@@ -526,7 +500,6 @@ def build_video():
     top_hook = create_top_hook_pill(total_dur)
     watermark_clip = create_watermark_clip(BRAND_HANDLE, total_dur)
 
-    # हर लाइन के भीतर 3-3 शब्दों के ग्रुप बनाना
     groups = []
     current_group = []
     for item in timings:
