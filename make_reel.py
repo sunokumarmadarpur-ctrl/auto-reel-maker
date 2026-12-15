@@ -1,20 +1,23 @@
 import os
 import re
 import math
-import asyncio
+import time
+import base64
 import random
+import asyncio
+import urllib.parse
 import requests
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
 
 if not hasattr(Image, "ANTIALIAS"):
     Image.ANTIALIAS = Image.LANCZOS
 
 import edge_tts
 from moviepy.editor import (
-    VideoFileClip,
     AudioFileClip,
     ImageClip,
+    VideoClip,
     CompositeVideoClip,
     CompositeAudioClip,
     concatenate_videoclips,
@@ -22,30 +25,41 @@ from moviepy.editor import (
 )
 from moviepy.audio.AudioClip import AudioArrayClip
 
-PIXABAY_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
+CF_ACCOUNT_ID = "673e04d697487a044459a4d3a30333d6"
+CF_API_TOKEN = "cfut_nCW8uixYk8yLOw9G8qMozhaGW2vIQ7tWqDJE3ZoN30ebac87"
+
+# ElevenLabs API Key (असली इंसान जैसी गहरी मोटिवेशनल आवाज़ के लिए)
+ELEVENLABS_API_KEY = "sk_6a93301f102996426c8e7d5d3ef5716dc74eaab871b0d06a"
+# गहरी और दमदार पुरुष मोटिवेशनल आवाज़ (Adam)
+ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"
+
 SCRIPT_TEXT = os.environ.get(
     "REEL_SCRIPT",
-    "खामोशी से अपनी पहचान बनाते रहो। वक्त खुद बताएगा कि तुम्हारा नाम क्या है।",
+    "खामोशी से अपनी मेहनत करते रहो। तानों को हंसकर बस सहते रहो। जिस दिन तेरी कामयाबी शोर मचाएगी। उस दिन पूरी दुनिया तेरे पीछे आएगी।",
 ).strip()
-KEYWORD = os.environ.get("REEL_KEYWORD", "dark night motivation").strip()
-BRAND_HANDLE = "@sonu_motivation_official"
+
+HOOK_TEXT = os.environ.get(
+    "REEL_HOOK",
+    "अकेले चलने वालों की यह बात जान लो",
+).strip()
+
+SCENES_TEXT = os.environ.get("REEL_SCENES", "").strip()
 
 W, H = 1080, 1920
 
 
 def get_font(text, size):
-    is_ascii = all(ord(c) < 128 for c in text)
-    if is_ascii:
+    has_devanagari = any("\u0900" <= c <= "\u097F" for c in text)
+    if not has_devanagari:
         for path in [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         ]:
             if os.path.exists(path):
                 return ImageFont.truetype(path, size)
-    if os.path.exists("/tmp/fonts/NotoSansDevanagari-Bold.ttf"):
-        return ImageFont.truetype("/tmp/fonts/NotoSansDevanagari-Bold.ttf", size)
     for path in [
         "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf",
+        "/tmp/fonts/NotoSansDevanagari-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     ]:
         if os.path.exists(path):
@@ -53,36 +67,67 @@ def get_font(text, size):
     return ImageFont.load_default()
 
 
-def fallback_google_tts(text, out_mp3):
-    """Edge TTS ब्लॉक होने पर बिना किसी एक्स्ट्रा पैकेज के Google हिंदी TTS से ऑडियो बनाता है"""
-    url = "https://translate.googleapis.com/translate_tts"
-    params = {
-        "ie": "UTF-8",
-        "client": "gtx",
-        "tl": "hi",
-        "q": text,
-    }
+def generate_elevenlabs_tts(text, out_mp3):
+    """ElevenLabs Multilingual v2 से गहरी, असली इंसान जैसी मोटिवेशनल आवाज़ बनाता है"""
+    if not ELEVENLABS_API_KEY:
+        return False
+
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}"
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        "xi-api-key": ELEVENLABS_API_KEY,
+        "Content-Type": "application/json",
+        "Accept": "audio/mpeg",
     }
+    payload = {
+        "text": text,
+        "model_id": "eleven_multilingual_v2",
+        "voice_settings": {
+            "stability": 0.55,
+            "similarity_boost": 0.80,
+            "style": 0.35,
+            "use_speaker_boost": True,
+        },
+    }
+
+    try:
+        res = requests.post(url, headers=headers, json=payload, timeout=30)
+        if res.status_code == 200 and len(res.content) > 1000:
+            with open(out_mp3, "wb") as f:
+                f.write(res.content)
+            print("ElevenLabs voice generated successfully!")
+            return True
+        else:
+            print(f"ElevenLabs fallback triggered ({res.status_code}): {res.text[:150]}")
+    except Exception as e:
+        print(f"ElevenLabs error: {e}")
+
+    return False
+
+
+def fallback_google_tts(text, out_mp3):
+    url = "https://translate.googleapis.com/translate_tts"
+    params = {"ie": "UTF-8", "client": "gtx", "tl": "hi", "q": text}
+    headers = {"User-Agent": "Mozilla/5.0"}
     res = requests.get(url, params=params, headers=headers, timeout=15)
     if res.status_code == 200 and len(res.content) > 500:
         with open(out_mp3, "wb") as f:
             f.write(res.content)
         return True
-    raise RuntimeError(f"Fallback TTS भी फेल हुआ: HTTP {res.status_code}")
+    raise RuntimeError(f"Fallback TTS failed: {res.status_code}")
 
 
-async def generate_single_line_voice(text, voice_name, rate, pitch, out_mp3):
-    voices_to_try = [voice_name, "hi-IN-MadhurNeural", "hi-IN-SwaraNeural"]
+async def generate_single_line_voice(text, out_mp3):
+    """पहले ElevenLabs से आवाज़ बनाएगा; अगर कोटा खत्म हो तो Edge TTS बैकअप चलेगा"""
+    if generate_elevenlabs_tts(text, out_mp3):
+        return []
 
     for attempt in range(3):
-        current_voice = voices_to_try[attempt % len(voices_to_try)]
         try:
-            communicate = edge_tts.Communicate(text, current_voice, rate=rate, pitch=pitch)
+            communicate = edge_tts.Communicate(
+                text, "hi-IN-MadhurNeural", rate="-4%", pitch="-8Hz"
+            )
             word_timings = []
             has_audio = False
-
             with open(out_mp3, "wb") as f:
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
@@ -95,45 +140,45 @@ async def generate_single_line_voice(text, voice_name, rate, pitch, out_mp3):
                             {
                                 "word": chunk["text"],
                                 "start": start_sec,
-                                "end": start_sec + max(dur_sec, 0.15),
+                                "end": start_sec + max(dur_sec, 0.14),
                             }
                         )
-
             if has_audio and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 500:
                 return word_timings
         except Exception as e:
-            print(f"Edge TTS attempt {attempt + 1} failed ({current_voice}): {e}")
-            await asyncio.sleep(2.0)
+            print(f"Edge TTS attempt {attempt + 1} failed: {e}")
+            await asyncio.sleep(1.0)
 
-    print("Switching to fallback Google Hindi TTS...")
     fallback_google_tts(text, out_mp3)
     return []
 
 
-async def generate_motivational_voice_reel(full_text):
-    """पूरी शायरी को कड़क और भारी पुरुष आवाज़ (MadhurNeural) में जनरेट करता है"""
-    raw_lines = [ln.strip() for ln in re.split(r"[।\.?!]+", full_text) if ln.strip()]
+async def generate_shayari_voice(full_text):
+    raw_lines = [ln.strip() for ln in re.split(r"[।\.?!\n]+", full_text) if ln.strip()]
     if not raw_lines:
         raw_lines = [full_text]
 
     audio_clips = []
     all_timings = []
+    line_meta = []
     current_offset = 0.0
 
     for idx, line in enumerate(raw_lines):
         part_mp3 = f"line_{idx}.mp3"
-        voice = "hi-IN-MadhurNeural"
-        rate = "-5%"
-        pitch = "-4Hz"
-
-        line_timings = await generate_single_line_voice(line + "।", voice, rate, pitch, part_mp3)
+        line_timings = await generate_single_line_voice(line + "।", part_mp3)
         clip = AudioFileClip(part_mp3)
         audio_clips.append(clip)
 
+        # ElevenLabs या fallback में शब्दों की टाइमिंग क्लिप की लंबाई के हिसाब से सटीक बाँटना
         if not line_timings:
-            words = line.split()
-            step = clip.duration / max(len(words), 1)
-            line_timings = [{"word": w, "start": i * step, "end": (i + 1) * step} for i, w in enumerate(words)]
+            words = [re.sub(r"[।\.?!]", "", w).strip() for w in line.split() if w.strip()]
+            total_chars = max(sum(len(w) for w in words), 1)
+            cursor = 0.0
+            line_timings = []
+            for w in words:
+                w_dur = clip.duration * (len(w) / total_chars)
+                line_timings.append({"word": w, "start": cursor, "end": cursor + w_dur})
+                cursor += w_dur
 
         for item in line_timings:
             clean_w = re.sub(r"[।\.?!]", "", item["word"]).strip()
@@ -147,316 +192,349 @@ async def generate_motivational_voice_reel(full_text):
                     }
                 )
 
+        line_meta.append(
+            {
+                "start": current_offset,
+                "end": current_offset + clip.duration,
+                "idx": idx,
+            }
+        )
         current_offset += clip.duration
 
     merged_voice = concatenate_audioclips(audio_clips)
     merged_voice.write_audiofile("voice.mp3", fps=44100, logger=None)
-    return all_timings
+    return all_timings, line_meta
 
 
-def fetch_pixabay_videos(keyword, count=3):
-    urls = []
-    for q in [keyword, "dark cinematic night", "lone man fog"]:
-        api_url = f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={requests.utils.quote(q)}&per_page=15"
-        try:
-            res = requests.get(api_url, timeout=15)
-            if res.status_code != 200:
-                continue
-            hits = res.json().get("hits", [])
-            random.shuffle(hits)
-            for h in hits:
-                v_files = h.get("videos", {})
-                link = v_files.get("medium", {}).get("url") or v_files.get("large", {}).get("url")
-                if link and link not in urls:
-                    urls.append(link)
-                if len(urls) >= count:
-                    return urls
-        except Exception as e:
-            print("Pixabay error:", e)
-    return urls
+def create_vignette_mask(w, h):
+    y, x = np.ogrid[:h, :w]
+    cx, cy = w / 2.0, h / 2.0
+    dist = np.sqrt(((x - cx) / (w * 0.56)) ** 2 + ((y - cy) / (h * 0.56)) ** 2)
+    vig = np.clip(1.0 - 0.38 * (dist ** 2.1), 0.55, 1.0)
+    return vig[:, :, np.newaxis]
 
 
-def create_builtin_dark_bgm(duration, fps=44100):
-    """बिना किसी बाहरी फ़ाइल के गहरा सिनेमैटिक डार्क ड्रोन + हार्टबीट BGM बनाता है"""
+VIGNETTE = create_vignette_mask(W, H)
+
+
+def save_and_polish_image(raw_bytes, out_path):
+    with open(out_path, "wb") as f:
+        f.write(raw_bytes)
+    img = Image.open(out_path).convert("RGB")
+    img = img.resize((W, H), Image.LANCZOS)
+    img = img.filter(ImageFilter.UnsharpMask(radius=1.5, percent=130, threshold=2))
+    img = ImageEnhance.Color(img).enhance(1.15)
+    img = ImageEnhance.Contrast(img).enhance(1.18)
+    img = ImageEnhance.Brightness(img).enhance(0.86)
+    img.save(out_path, quality=97)
+    return out_path
+
+
+def generate_motivational_scenes(scene_prompts, count):
+    cf_headers = {
+        "Authorization": f"Bearer {CF_API_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    flux_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+
+    valid_images = []
+    target_count = min(max(count, 4), 5)
+
+    for idx in range(target_count):
+        base_prompt = scene_prompts[idx % len(scene_prompts)]
+        full_prompt = (
+            f"ultra crisp 4K dark moody cinematic wallpaper, {base_prompt}, "
+            "dramatic golden rim lighting, deep shadows, epic atmospheric mist, "
+            "hyper detailed digital art masterpiece, no text, no watermark"
+        )
+        out_path = f"mot_scene_{idx}.jpg"
+        success = False
+
+        for attempt in range(2):
+            try:
+                res = requests.post(
+                    flux_url,
+                    headers=cf_headers,
+                    json={"prompt": full_prompt},
+                    timeout=45,
+                )
+                if res.status_code == 200:
+                    ctype = res.headers.get("Content-Type", "")
+                    if "application/json" in ctype:
+                        b64_img = res.json().get("result", {}).get("image")
+                        if b64_img:
+                            raw = base64.b64decode(b64_img)
+                            if len(raw) > 8000:
+                                save_and_polish_image(raw, out_path)
+                                valid_images.append(out_path)
+                                success = True
+                                break
+                    elif len(res.content) > 8000:
+                        save_and_polish_image(res.content, out_path)
+                        valid_images.append(out_path)
+                        success = True
+                        break
+            except Exception as e:
+                print(f"Cloudflare scene {idx} retry {attempt + 1}: {e}")
+            time.sleep(1.1)
+
+        if not success:
+            try:
+                encoded = urllib.parse.quote(full_prompt)
+                seed = random.randint(100, 99999)
+                poll_url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&seed={seed}&nologo=true"
+                res = requests.get(poll_url, timeout=40)
+                if res.status_code == 200 and len(res.content) > 12000:
+                    save_and_polish_image(res.content, out_path)
+                    valid_images.append(out_path)
+                    success = True
+            except Exception as e:
+                print(f"Pollinations scene {idx} error: {e}")
+
+        time.sleep(1.0)
+
+    if not valid_images:
+        fallback = Image.new("RGB", (W, H), (15, 18, 28))
+        d = ImageDraw.Draw(fallback)
+        for y_i in range(H):
+            val = int(15 + 35 * (1.0 - abs((y_i - H / 2) / (H / 2))))
+            d.line([(0, y_i), (W, y_i)], fill=(val, val + 4, val + 12))
+        fallback.save("mot_fallback.jpg")
+        valid_images.append("mot_fallback.jpg")
+
+    return valid_images
+
+
+PARTICLES = [
+    {
+        "x": random.uniform(0, W),
+        "y": random.uniform(220, 1650),
+        "r": random.randint(2, 5),
+        "vx": random.uniform(-14, 14),
+        "vy": random.uniform(-38, -12),
+        "phase": random.uniform(0, 6.28),
+    }
+    for _ in range(28)
+]
+
+
+def animate_motivational_scene(img_path, duration, scene_idx):
+    base_img = Image.open(img_path).convert("RGB")
+    mode = scene_idx % 3
+
+    def make_frame(t):
+        prog = min(max(t / max(duration, 0.01), 0.0), 1.0)
+        smooth_p = prog * prog * (3.0 - 2.0 * prog)
+
+        if mode == 0:
+            scale = 1.02 + 0.06 * smooth_p
+            pan_x = 0
+        elif mode == 1:
+            scale = 1.08 - 0.06 * smooth_p
+            pan_x = 0
+        else:
+            scale = 1.05
+            pan_x = int((smooth_p - 0.5) * 34)
+
+        zw, zh = int(W * scale), int(H * scale)
+        resized = base_img.resize((zw, zh), Image.LANCZOS)
+        left = min(max((zw - W) // 2 + pan_x, 0), max(zw - W, 0))
+        top = max((zh - H) // 2, 0)
+
+        cropped = resized.crop((left, top, left + W, top + H))
+        arr = np.array(cropped, dtype=np.float32) * VIGNETTE
+        frame_img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).convert("RGBA")
+
+        overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        odraw = ImageDraw.Draw(overlay)
+
+        global_t = t + scene_idx * 4.0
+        for p in PARTICLES:
+            px = (p["x"] + p["vx"] * global_t) % W
+            py = 220 + ((p["y"] - 220 + p["vy"] * global_t) % 1430)
+            alpha = int(85 + 75 * math.sin(global_t * 2.4 + p["phase"]))
+            r = p["r"]
+            odraw.ellipse([px - r, py - r, px + r, py + r], fill=(255, 215, 110, max(alpha, 25)))
+
+        combined = Image.alpha_composite(frame_img, overlay).convert("RGB")
+        return np.array(combined)
+
+    clip = VideoClip(make_frame, duration=duration).set_fps(24)
+    if scene_idx > 0 and duration > 0.45:
+        clip = clip.crossfadein(0.25)
+    return clip
+
+
+def create_deep_motivational_bgm(duration, fps=44100):
     num_samples = int(fps * duration)
     t = np.linspace(0, duration, num_samples, endpoint=False)
 
-    drone = (
-        0.45 * np.sin(2.0 * np.pi * 73.42 * t)
-        + 0.30 * np.sin(2.0 * np.pi * 110.00 * t + 0.4)
-        + 0.20 * np.sin(2.0 * np.pi * 146.83 * t + 0.8)
-    )
-    swell = 0.72 + 0.28 * np.sin(2.0 * np.pi * 0.22 * t)
-    drone = drone * swell
+    notes = [220.00, 261.63, 329.63, 293.66, 196.00, 246.94, 293.66, 220.00]
+    step_dur = 0.65
+    step_idx = (t / step_dur).astype(int)
+    local_t = np.mod(t, step_dur)
+    freqs = np.array([notes[i % len(notes)] for i in step_idx])
 
-    beat_period = 0.85
-    beat_phase = np.mod(t, beat_period)
-    pulse1 = np.exp(-18.0 * beat_phase) * np.sin(2.0 * np.pi * 52.0 * beat_phase)
-    pulse2_t = np.maximum(beat_phase - 0.16, 0.0)
-    pulse2 = np.where(
-        beat_phase >= 0.16,
-        0.65 * np.exp(-20.0 * pulse2_t) * np.sin(2.0 * np.pi * 48.0 * pulse2_t),
-        0.0,
+    piano = np.sin(2.0 * np.pi * freqs * local_t) * np.exp(-4.2 * local_t)
+    deep_pad = (
+        np.sin(2.0 * np.pi * 110.00 * t) * 0.55
+        + np.sin(2.0 * np.pi * 164.81 * t) * 0.30
     )
-    heartbeat = (pulse1 + pulse2) * 0.55
 
     fade_in = np.clip(t / 0.5, 0.0, 1.0)
-    fade_out = np.clip((duration - t) / 1.0, 0.0, 1.0)
-    env = fade_in * fade_out
+    fade_out = np.clip((duration - t) / 0.9, 0.0, 1.0)
+    bgm = (piano * 0.09 + deep_pad * 0.06) * fade_in * fade_out
 
-    mix = np.clip((drone * 0.14 + heartbeat * 0.18) * env, -1.0, 1.0)
-    stereo = np.column_stack((mix, mix)).astype(np.float32)
+    stereo = np.column_stack((bgm, bgm)).astype(np.float32)
     return AudioArrayClip(stereo, fps=fps).set_duration(duration)
 
 
-def create_whoosh_bass_sfx(start_time, fps=44100):
-    """क्लिप कट पर बजने वाला सिनेमैटिक Whoosh + Deep Bass Hit साउंड इफ़ेक्ट बनाता है"""
-    dur = 0.42
-    t = np.linspace(0, dur, int(fps * dur), endpoint=False)
-    rng = np.random.default_rng(42)
+def create_hook_banner(hook_text, duration):
+    banner_h = 195
+    img = Image.new("RGBA", (W, banner_h), (10, 10, 14, 225))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([120, banner_h - 6, W - 120, banner_h], fill=(255, 200, 40, 255))
 
-    noise = rng.normal(0, 1, len(t))
-    kernel = np.ones(18) / 18.0
-    smooth_noise = np.convolve(noise, kernel, mode="same")
-    whoosh_env = np.sin(np.pi * (t / dur)) ** 1.6
-    whoosh = smooth_noise * whoosh_env * 0.45
+    font = get_font(hook_text, 48)
+    words = hook_text.split()
+    lines = []
+    curr = ""
+    for w in words:
+        test = (curr + " " + w).strip()
+        bbox = draw.textbbox((0, 0), test, font=font)
+        if (bbox[2] - bbox[0]) > (W - 100) and curr:
+            lines.append(curr)
+            curr = w
+        else:
+            curr = test
+    if curr:
+        lines.append(curr)
+    lines = lines[:2]
 
-    freq = 115.0 * np.exp(-4.5 * t) + 38.0
-    phase = 2.0 * np.pi * np.cumsum(freq) / fps
-    bass_env = np.exp(-7.5 * t)
-    bass = np.sin(phase) * bass_env * 0.65
+    y = 34 if len(lines) == 2 else 68
+    for idx, ln in enumerate(lines):
+        bbox = draw.textbbox((0, 0), ln, font=font)
+        tw = bbox[2] - bbox[0]
+        color = (255, 215, 50, 255) if idx == 0 else (255, 255, 255, 255)
+        draw.text(((W - tw) // 2, y), ln, font=font, fill=color, stroke_width=3, stroke_fill=(0, 0, 0, 255))
+        y += 64
 
-    wave = np.clip((whoosh + bass) * 0.55, -1.0, 1.0)
-    stereo = np.column_stack((wave, wave)).astype(np.float32)
-    return AudioArrayClip(stereo, fps=fps).set_duration(dur).set_start(max(start_time - 0.08, 0.0))
-
-
-def create_vignette_overlay(duration):
-    """किनारों पर गहरा डार्क विनेट और सिनेमैटिक डेप्थ बनाता है"""
-    y, x = np.ogrid[:H, :W]
-    cx, cy = W / 2.0, H / 2.0
-    dist = np.sqrt(((x - cx) / (W * 0.62)) ** 2 + ((y - cy) / (H * 0.62)) ** 2)
-    alpha = np.clip((dist - 0.28) * 160 + 70, 70, 210).astype(np.uint8)
-    overlay = np.zeros((H, W, 4), dtype=np.uint8)
-    overlay[:, :, 3] = alpha
-    return ImageClip(overlay).set_duration(duration)
+    return ImageClip(np.array(img)).set_duration(duration).set_position((0, 40))
 
 
-def create_watermark_clip(handle_text, duration):
-    """वीडियो के निचले हिस्से में @sonu_motivation_official का प्रोफेशनल वाटरमार्क बनाता है"""
-    font = get_font(handle_text, 36)
-    pad = 24
+def render_center_shayari_subtitle(words_list, active_idx):
+    sample_text = " ".join(words_list)
+    font = get_font(sample_text, 64)
+    pad_x, pad_y = 40, 26
+    space_w = 22
+
     dummy = Image.new("RGBA", (10, 10))
-    draw = ImageDraw.Draw(dummy)
-    bbox = draw.textbbox((0, 0), handle_text, font=font, stroke_width=3)
-    tw = max(bbox[2] - bbox[0] + pad * 2, 20)
-    th = max(bbox[3] - bbox[1] + pad * 2, 20)
+    d = ImageDraw.Draw(dummy)
 
-    img = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
-    w_draw = ImageDraw.Draw(img)
-    w_draw.text(
-        (pad, pad),
-        handle_text,
-        font=font,
-        fill=(255, 255, 255, 165),
-        stroke_width=3,
-        stroke_fill=(0, 0, 0, 180),
+    word_widths = []
+    max_h = 0
+    for w in words_list:
+        bbox = d.textbbox((0, 0), w, font=font)
+        word_widths.append(bbox[2] - bbox[0])
+        max_h = max(max_h, bbox[3] - bbox[1])
+
+    total_w = min(sum(word_widths) + space_w * max(len(words_list) - 1, 0) + pad_x * 2, W - 70)
+    total_h = max_h + pad_y * 2 + 14
+
+    img = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle(
+        [0, 0, total_w, total_h],
+        radius=26,
+        fill=(10, 10, 14, 195),
+        outline=(255, 205, 45, 180),
+        width=3,
     )
-    return (
-        ImageClip(np.array(img))
-        .set_duration(duration)
-        .set_position(("center", 1620))
-    )
 
+    curr_x = pad_x
+    for idx, w in enumerate(words_list):
+        color = (255, 215, 40, 255) if idx == active_idx else (255, 255, 255, 255)
+        draw.text((curr_x, pad_y), w, font=font, fill=color, stroke_width=2, stroke_fill=(0, 0, 0, 255))
+        curr_x += word_widths[idx] + space_w
 
-def apply_cinematic_zoom_and_shake(clip, target_duration, is_transition_in=False, is_first_clip=False):
-    """स्मूथ ज़ूम-आउट + क्लिप बदलने पर Shake Transition + डार्क कंट्रास्ट लगाता है"""
-    if clip.duration < target_duration:
-        loops = int(target_duration / clip.duration) + 1
-        clip = concatenate_videoclips([clip] * loops)
-    clip = clip.subclip(0, target_duration)
-
-    w, h = clip.size
-    target_ratio = W / H
-    current_ratio = w / h
-    if current_ratio > target_ratio:
-        new_w = int(h * target_ratio)
-        x1 = (w - new_w) // 2
-        clip = clip.crop(x1=x1, y1=0, x2=x1 + new_w, y2=h)
-    else:
-        new_h = int(w / target_ratio)
-        y1 = (h - new_h) // 2
-        clip = clip.crop(x1=0, y1=y1, x2=w, y2=y1 + new_h)
-
-    base_clip = clip.resize((W, H))
-
-    def process_frame(get_frame, t):
-        progress = min(max(t / max(target_duration, 0.01), 0.0), 1.0)
-        ease_out = 1.0 - (1.0 - progress) ** 2
-        scale = 1.16 - (0.14 * ease_out)
-
-        dx, dy = 0, 0
-        flash_alpha = 0.0
-        fade_in_mult = 1.0
-
-        if is_first_clip and t < 0.25:
-            fade_in_mult = 0.35 + 0.65 * (t / 0.25)
-
-        if is_transition_in and t < 0.35:
-            decay = 1.0 - (t / 0.35)
-            scale += 0.14 * (decay ** 2)
-            dx = int(math.sin(t * 75.0) * 34 * decay)
-            dy = int(math.cos(t * 60.0) * 24 * decay)
-            if t < 0.16:
-                flash_alpha = 0.55 * (1.0 - (t / 0.16))
-
-        time_left = target_duration - t
-        if time_left < 0.15:
-            out_progress = 1.0 - (time_left / 0.15)
-            scale += 0.08 * (out_progress ** 2)
-
-        frame = get_frame(t)
-        pil_img = Image.fromarray(frame)
-
-        pil_img = ImageEnhance.Brightness(pil_img).enhance(0.88 * fade_in_mult)
-        pil_img = ImageEnhance.Contrast(pil_img).enhance(1.25)
-        pil_img = ImageEnhance.Sharpness(pil_img).enhance(1.20)
-
-        zw, zh = int(W * scale), int(H * scale)
-        resized = pil_img.resize((zw, zh), Image.LANCZOS)
-
-        max_x = max(zw - W, 0)
-        max_y = max(zh - H, 0)
-        left = min(max((zw - W) // 2 + dx, 0), max_x)
-        top = min(max((zh - H) // 2 + dy, 0), max_y)
-
-        cropped = resized.crop((left, top, left + W, top + H))
-        arr = np.array(cropped, dtype=np.float32)
-
-        if flash_alpha > 0.0:
-            arr = arr * (1.0 - flash_alpha) + 255.0 * flash_alpha
-
-        return np.clip(arr, 0, 255).astype(np.uint8)
-
-    return base_clip.fl(process_frame)
-
-
-def render_word_badge(word, color_rgb, font_size=98):
-    """हर शब्द को मोटी काली आउटलाइन और ड्रॉप शैडो के साथ पारदर्शी इमेज बनाता है"""
-    font = get_font(word, font_size)
-    pad = 45
-    dummy = Image.new("RGBA", (10, 10))
-    draw = ImageDraw.Draw(dummy)
-    bbox = draw.textbbox((0, 0), word, font=font, stroke_width=8)
-    tw = max(bbox[2] - bbox[0] + pad * 2, 20)
-    th = max(bbox[3] - bbox[1] + pad * 2, 20)
-
-    img = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
-
-    shadow = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
-    s_draw = ImageDraw.Draw(shadow)
-    s_draw.text(
-        (pad + 6, pad + 10),
-        word,
-        font=font,
-        fill=(0, 0, 0, 230),
-        stroke_width=8,
-        stroke_fill=(0, 0, 0, 230),
-    )
-    shadow = shadow.filter(ImageFilter.GaussianBlur(6))
-    img = Image.alpha_composite(img, shadow)
-
-    main_draw = ImageDraw.Draw(img)
-    main_draw.text(
-        (pad, pad),
-        word,
-        font=font,
-        fill=color_rgb,
-        stroke_width=8,
-        stroke_fill=(0, 0, 0, 255),
-    )
     return np.array(img)
 
 
 def build_video():
-    timings = asyncio.run(generate_motivational_voice_reel(SCRIPT_TEXT))
+    timings, line_meta = asyncio.run(generate_shayari_voice(SCRIPT_TEXT))
     voice_audio = AudioFileClip("voice.mp3")
-    total_dur = voice_audio.duration + 0.4
+    total_dur = voice_audio.duration + 0.6
 
-    video_urls = fetch_pixabay_videos(KEYWORD, count=3)
-    if not video_urls:
-        raise RuntimeError("Pixabay से कोई वीडियो नहीं मिला!")
+    raw_scenes = [s.strip() for s in SCENES_TEXT.split("\n") if s.strip()]
+    if not raw_scenes:
+        raw_scenes = [
+            "cinematic dark moody illustration of a lone man walking on a misty mountain path toward golden sunrise",
+            "cinematic dark moody illustration of a glowing lamp in dark rain symbolizing inner strength",
+            "cinematic dark moody illustration of a silhouette standing on a cliff overlooking clouds at dawn",
+            "cinematic dark moody illustration of golden sun rays breaking through dark storm clouds",
+        ]
 
-    clip_files = []
-    for idx, url in enumerate(video_urls):
-        fname = f"raw_{idx}.mp4"
-        r = requests.get(url, timeout=30)
-        with open(fname, "wb") as f:
-            f.write(r.content)
-        clip_files.append(fname)
+    scene_images = generate_motivational_scenes(raw_scenes, len(line_meta))
 
-    part_dur = total_dur / len(clip_files)
-    processed_clips = [
-        apply_cinematic_zoom_and_shake(
-            VideoFileClip(fn).without_audio(),
-            part_dur,
-            is_transition_in=(idx > 0),
-            is_first_clip=(idx == 0),
-        )
-        for idx, fn in enumerate(clip_files)
-    ]
-    bg_video = concatenate_videoclips(processed_clips, method="compose")
-    vignette_overlay = create_vignette_overlay(total_dur)
-    watermark_clip = create_watermark_clip(BRAND_HANDLE, total_dur)
+    num_lines = max(len(line_meta), 1)
+    scene_clips = []
+    for idx in range(num_lines):
+        m = line_meta[idx]
+        dur = (total_dur - m["start"]) if idx == (num_lines - 1) else max(m["end"] - m["start"], 0.5)
+        img_file = scene_images[idx % len(scene_images)]
+        scene_clips.append(animate_motivational_scene(img_file, dur, idx))
 
-    # हर लाइन के भीतर 3-3 शब्दों के ग्रुप बनाना
+    bg_video = concatenate_videoclips(scene_clips, method="compose", padding=-0.22 if len(scene_clips) > 1 else 0)
+    bg_video = bg_video.set_duration(total_dur)
+
+    hook_banner = create_hook_banner(HOOK_TEXT, total_dur)
+
     groups = []
-    current_group = []
+    curr = []
     for item in timings:
-        if current_group and (current_group[-1]["line_idx"] != item["line_idx"] or len(current_group) >= 3):
-            groups.append(current_group)
-            current_group = []
-        current_group.append(item)
-    if current_group:
-        groups.append(current_group)
+        if curr and (curr[-1]["line_idx"] != item["line_idx"] or len(curr) >= 3):
+            groups.append(curr)
+            curr = []
+        curr.append(item)
+    if curr:
+        groups.append(curr)
 
-    line_colors = [
-        (57, 255, 20, 255),    # नियॉन ग्रीन
-        (255, 255, 255, 255),  # चमकदार सफेद
-        (255, 215, 0, 255),    # गोल्डन पीला
-    ]
-    y_positions = [560, 700, 840]
-
-    caption_clips = []
+    sub_clips = []
     for g_idx, group in enumerate(groups):
-        if (g_idx + 1) < len(groups):
-            group_end = groups[g_idx + 1][0]["start"]
-        else:
-            group_end = min(group[-1]["end"] + 0.35, voice_audio.duration)
-
-        for idx_in_group, item in enumerate(group):
+        words_list = [x["word"] for x in group]
+        for w_idx, item in enumerate(group):
             t_start = item["start"]
-            dur = max(group_end - t_start, 0.12)
-            word_badge = render_word_badge(item["word"], line_colors[idx_in_group], font_size=98)
+            if (w_idx + 1) < len(group):
+                t_end = group[w_idx + 1]["start"]
+            elif (g_idx + 1) < len(groups):
+                t_end = groups[g_idx + 1][0]["start"]
+            else:
+                t_end = min(item["end"] + 0.45, voice_audio.duration)
 
+            dur = max(t_end - t_start, 0.12)
+            box_arr = render_center_shayari_subtitle(words_list, w_idx)
             clip = (
-                ImageClip(word_badge)
+                ImageClip(box_arr)
                 .set_start(t_start)
                 .set_duration(dur)
-                .resize(lambda t: 1.24 - 0.24 * min(t / 0.11, 1.0))
-                .set_position(("center", y_positions[idx_in_group]))
+                .set_position(("center", 980))
             )
-            caption_clips.append(clip)
+            sub_clips.append(clip)
 
-    audio_tracks = [voice_audio, create_builtin_dark_bgm(total_dur)]
-    for idx in range(1, len(clip_files)):
-        cut_time = idx * part_dur
-        audio_tracks.append(create_whoosh_bass_sfx(cut_time))
+    bgm = create_deep_motivational_bgm(total_dur)
+    final_audio = CompositeAudioClip([voice_audio, bgm]).set_duration(total_dur).set_fps(44100)
 
-    final_audio = CompositeAudioClip(audio_tracks).set_duration(total_dur).set_fps(44100)
-
-    final = CompositeVideoClip([bg_video, vignette_overlay, watermark_clip] + caption_clips).set_audio(final_audio)
-    final.write_videofile("final_reel.mp4", fps=30, codec="libx264", audio_codec="aac", preset="fast", threads=4)
+    final = CompositeVideoClip([bg_video, hook_banner] + sub_clips).set_audio(final_audio)
+    final.write_videofile(
+        "final_reel.mp4",
+        fps=24,
+        codec="libx264",
+        audio_codec="aac",
+        preset="veryfast",
+        bitrate="8000k",
+        ffmpeg_params=["-crf", "16", "-pix_fmt", "yuv420p"],
+        threads=4,
+    )
 
 
 if __name__ == "__main__":
